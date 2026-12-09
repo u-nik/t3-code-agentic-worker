@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -22,6 +23,11 @@ const (
 	// LocalFileName is an optional, uncommitted per-machine override file
 	// that is merged on top of FileName.
 	LocalFileName = "agentic-worker.local.yaml"
+
+	// TrackerGitHub watches a GitHub Project (v2).
+	TrackerGitHub = "github"
+	// TrackerJira watches a Jira project through the Atlassian CLI (acli).
+	TrackerJira = "jira"
 
 	// DispatcherWebhook starts sessions through a T3 Code webhook trigger.
 	DispatcherWebhook = "webhook"
@@ -40,12 +46,29 @@ const (
 // RequiredRoles must be present in the statuses map.
 var RequiredRoles = []string{RoleReady, RoleInProgress, RoleQuestion}
 
+// TrackerNames lists the supported project management tools, in the order
+// the worker polls them.
+var TrackerNames = []string{TrackerGitHub, TrackerJira}
+
+// DefaultTitles are the session titles of the trackers when
+// dispatcher.cli.title is not set.
+var DefaultTitles = map[string]string{
+	TrackerGitHub: "#{{.issue.number}} {{.issue.title}}",
+	TrackerJira:   "{{.issue.key}} {{.issue.title}}",
+}
+
 var roleName = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
 
 // Config is the content of agentic-worker.yaml.
 type Config struct {
-	Version      int               `yaml:"version"`
-	GitHub       GitHub            `yaml:"github"`
+	Version int `yaml:"version"`
+	// GitHub and Jira are the trackers (project management tools) to take
+	// work items from. At least one must be configured; both can run side by
+	// side and share the concurrency.
+	GitHub *GitHub `yaml:"github"`
+	Jira   *Jira   `yaml:"jira"`
+	// Statuses, Filters, Prompt, ResumePrompt and Dispatcher are shared by
+	// all trackers; a tracker section can override each of them.
 	Statuses     map[string]string `yaml:"statuses"`
 	Filters      Filters           `yaml:"filters"`
 	Concurrency  int               `yaml:"concurrency"`
@@ -60,6 +83,26 @@ type Config struct {
 	Path string `yaml:"-"`
 	// LocalPath is the absolute path of the merged local override, if any.
 	LocalPath string `yaml:"-"`
+
+	trackers []TrackerSettings
+}
+
+// Overrides are the settings a tracker section can set for itself. Unset
+// values fall back to the top-level settings.
+type Overrides struct {
+	// Enabled is false to keep a configured tracker switched off.
+	Enabled *bool `yaml:"enabled"`
+	// Concurrency limits the sessions of this tracker (0: only the shared
+	// limit applies).
+	Concurrency int `yaml:"concurrency"`
+	// Statuses replaces the shared statuses for this tracker.
+	Statuses map[string]string `yaml:"statuses"`
+	// Filters replaces the shared filters for this tracker.
+	Filters      *Filters `yaml:"filters"`
+	Prompt       string   `yaml:"prompt"`
+	ResumePrompt string   `yaml:"resume_prompt"`
+	// Dispatcher is merged on top of the shared dispatcher settings.
+	Dispatcher Overlay `yaml:"dispatcher"`
 }
 
 // GitHub selects the GitHub Project (v2) to watch.
@@ -70,6 +113,62 @@ type GitHub struct {
 	Project     int    `yaml:"project"`
 	StatusField string `yaml:"status_field"`
 	TokenEnv    string `yaml:"token_env"`
+	Overrides   `yaml:",inline"`
+}
+
+// Jira selects the Jira project to watch through the Atlassian CLI.
+type Jira struct {
+	// Project is the project key, e.g. TEAM.
+	Project string `yaml:"project"`
+	// JQL narrows down the work items, e.g. "labels = agent".
+	JQL string `yaml:"jql"`
+	// OrderBy is the priority order (JQL ORDER BY clause without the keywords).
+	OrderBy string `yaml:"order_by"`
+	// Site is the Jira site; default: the site acli is logged in to.
+	Site      string   `yaml:"site"`
+	Command   string   `yaml:"command"`
+	Timeout   Duration `yaml:"timeout"`
+	Overrides `yaml:",inline"`
+}
+
+// TrackerSettings are the effective settings of one tracker: its own
+// overrides merged over the shared settings and the built-in defaults.
+type TrackerSettings struct {
+	Name         string
+	Enabled      bool
+	Concurrency  int
+	Statuses     map[string]string
+	Filters      Filters
+	Prompt       string
+	ResumePrompt string
+	// Dispatcher has the tracker's title default applied.
+	Dispatcher Dispatcher
+}
+
+// Overlay collects YAML values that are applied on top of the shared
+// dispatcher settings. The values of agentic-worker.local.yaml come last.
+type Overlay struct{ nodes []*yaml.Node }
+
+// UnmarshalYAML implements yaml.Unmarshaler.
+func (o *Overlay) UnmarshalYAML(n *yaml.Node) error {
+	o.nodes = append(o.nodes, n)
+	return nil
+}
+
+// apply decodes the collected values onto d, rejecting unknown keys.
+func (o Overlay) apply(d *Dispatcher) error {
+	for _, n := range o.nodes {
+		raw, err := yaml.Marshal(n)
+		if err != nil {
+			return err
+		}
+		dec := yaml.NewDecoder(bytes.NewReader(raw))
+		dec.KnownFields(true)
+		if err := dec.Decode(d); err != nil && !errors.Is(err, io.EOF) {
+			return err
+		}
+	}
+	return nil
 }
 
 // Filters narrow down which issues in the ready status are picked up.
@@ -221,11 +320,25 @@ func (c *Config) ApplyDefaults() {
 	if c.Version == 0 {
 		c.Version = 1
 	}
-	if c.GitHub.Host == "" {
-		c.GitHub.Host = "github.com"
+	if gh := c.GitHub; gh != nil {
+		if gh.Host == "" {
+			gh.Host = "github.com"
+		}
+		if gh.StatusField == "" {
+			gh.StatusField = "Status"
+		}
 	}
-	if c.GitHub.StatusField == "" {
-		c.GitHub.StatusField = "Status"
+	if j := c.Jira; j != nil {
+		j.Project = strings.ToUpper(strings.TrimSpace(j.Project))
+		if j.Command == "" {
+			j.Command = "acli"
+		}
+		if j.OrderBy == "" {
+			j.OrderBy = "Rank ASC"
+		}
+		if j.Timeout.Duration == 0 {
+			j.Timeout.Duration = 60 * time.Second
+		}
 	}
 	if c.Concurrency == 0 {
 		c.Concurrency = 1
@@ -233,10 +346,14 @@ func (c *Config) ApplyDefaults() {
 	if c.PollInterval.Duration == 0 {
 		c.PollInterval.Duration = 60 * time.Second
 	}
-	if c.Dispatcher.Type == "" {
-		c.Dispatcher.Type = DispatcherWebhook
+	c.Dispatcher.applyDefaults()
+}
+
+func (d *Dispatcher) applyDefaults() {
+	if d.Type == "" {
+		d.Type = DispatcherWebhook
 	}
-	w := &c.Dispatcher.Webhook
+	w := &d.Webhook
 	if w.URLEnv == "" {
 		w.URLEnv = "T3AW_WEBHOOK_URL"
 	}
@@ -249,60 +366,63 @@ func (c *Config) ApplyDefaults() {
 	if w.Timeout.Duration == 0 {
 		w.Timeout.Duration = 15 * time.Second
 	}
-	cli := &c.Dispatcher.CLI
+	cli := &d.CLI
 	if cli.Command == "" {
 		cli.Command = "t3"
-	}
-	if cli.Title == "" {
-		cli.Title = "#{{.issue.number}} {{.issue.title}}"
 	}
 	if cli.Timeout.Duration == 0 {
 		cli.Timeout.Duration = 60 * time.Second
 	}
-	if strings.TrimSpace(c.Prompt) == "" {
-		c.Prompt = DefaultPrompt
-	}
-	if strings.TrimSpace(c.ResumePrompt) == "" {
-		c.ResumePrompt = DefaultResumePrompt
-	}
 }
 
-// Validate reports configuration errors.
+// clone returns a copy that shares no maps with d.
+func (d Dispatcher) clone() Dispatcher {
+	d.Webhook.Headers = maps.Clone(d.Webhook.Headers)
+	d.CLI.Options = maps.Clone(d.CLI.Options)
+	return d
+}
+
+var jiraKey = regexp.MustCompile(`^[A-Z][A-Z0-9_]+$`)
+
+// Validate reports configuration errors and resolves the settings of every
+// configured tracker (see Trackers).
 func (c *Config) Validate() error {
 	var errs []string
-	add := func(format string, args ...any) { errs = append(errs, fmt.Sprintf(format, args...)) }
+	seen := map[string]bool{}
+	add := func(format string, args ...any) {
+		msg := fmt.Sprintf(format, args...)
+		if !seen[msg] { // shared settings are checked once per tracker
+			seen[msg] = true
+			errs = append(errs, msg)
+		}
+	}
 
 	if c.Version != 1 {
 		add("version: unsupported version %d (expected 1)", c.Version)
 	}
-	if c.GitHub.Owner == "" {
-		add("github.owner: required (organization or user that owns the project)")
+	if c.GitHub == nil && c.Jira == nil {
+		add("github or jira: required (the project to take work items from)")
 	}
-	if c.GitHub.Project <= 0 {
-		add("github.project: required (the project number from its URL)")
-	}
-	if len(c.Statuses) == 0 {
-		add("statuses: required (map of role -> status option name)")
-	}
-	for _, role := range RequiredRoles {
-		if strings.TrimSpace(c.Statuses[role]) == "" {
-			add("statuses.%s: required", role)
+	if gh := c.GitHub; gh != nil {
+		if gh.Owner == "" {
+			add("github.owner: required (organization or user that owns the project)")
+		}
+		if gh.Project <= 0 {
+			add("github.project: required (the project number from its URL)")
 		}
 	}
-	seen := map[string]string{}
-	for _, role := range c.RoleNames() {
-		name := c.Statuses[role]
-		if !roleName.MatchString(role) {
-			add("statuses.%s: role names must be lower_snake_case", role)
+	if j := c.Jira; j != nil {
+		if j.Project == "" {
+			add("jira.project: required (the project key, e.g. TEAM)")
+		} else if !jiraKey.MatchString(j.Project) {
+			add("jira.project: %q is not a project key (e.g. TEAM)", j.Project)
 		}
-		if strings.TrimSpace(name) == "" {
-			add("statuses.%s: empty status name", role)
-			continue
+		if strings.Contains(strings.ToLower(j.JQL), "order by") {
+			add("jira.jql: must not contain ORDER BY (use jira.order_by)")
 		}
-		if other, ok := seen[name]; ok && (role == RoleReady || role == RoleInProgress || other == RoleReady || other == RoleInProgress) {
-			add("statuses.%s and statuses.%s: %q cannot be shared with ready or in_progress", other, role, name)
+		if j.Timeout.Duration < 0 {
+			add("jira.timeout: must not be negative")
 		}
-		seen[name] = role
 	}
 	if c.Concurrency < 1 {
 		add("concurrency: must be at least 1")
@@ -313,26 +433,19 @@ func (c *Config) Validate() error {
 	if c.StaleAfter.Duration < 0 {
 		add("stale_after: must not be negative")
 	}
-	for _, r := range c.Filters.Repositories {
-		if !strings.Contains(r, "/") {
-			add("filters.repositories: %q must be owner/name", r)
+
+	c.trackers = nil
+	for _, name := range TrackerNames {
+		o := c.overrides(name)
+		if o == nil {
+			continue
 		}
-	}
-	switch c.Dispatcher.Type {
-	case DispatcherWebhook:
-	case DispatcherCLI:
-		cli := c.Dispatcher.CLI
-		if (cli.Provider == "") != (cli.Model == "") {
-			add("dispatcher.cli: provider and model must be set together")
+		ts, err := c.resolve(name, o)
+		if err != nil {
+			add("%s.dispatcher: %v", name, err)
 		}
-		if len(cli.Options) > 0 && cli.Model == "" {
-			add("dispatcher.cli.options: needs provider and model")
-		}
-		if cli.Branch != "" && cli.Worktree == "" {
-			add("dispatcher.cli.branch: needs dispatcher.cli.worktree (the base ref)")
-		}
-	default:
-		add("dispatcher.type: must be %q or %q", DispatcherWebhook, DispatcherCLI)
+		c.validateTracker(name, o, ts, add)
+		c.trackers = append(c.trackers, ts)
 	}
 	if len(errs) > 0 {
 		return errors.New("invalid configuration:\n  - " + strings.Join(errs, "\n  - "))
@@ -340,19 +453,162 @@ func (c *Config) Validate() error {
 	return nil
 }
 
-// RoleNames returns the configured status roles, sorted.
-func (c *Config) RoleNames() []string {
-	roles := make([]string, 0, len(c.Statuses))
-	for r := range c.Statuses {
-		roles = append(roles, r)
+// overrides returns the section of a configured tracker, or nil.
+func (c *Config) overrides(name string) *Overrides {
+	switch name {
+	case TrackerGitHub:
+		if c.GitHub != nil {
+			return &c.GitHub.Overrides
+		}
+	case TrackerJira:
+		if c.Jira != nil {
+			return &c.Jira.Overrides
+		}
 	}
-	sort.Strings(roles)
-	return roles
+	return nil
 }
 
+// resolve merges a tracker's overrides over the shared settings.
+func (c *Config) resolve(name string, o *Overrides) (TrackerSettings, error) {
+	ts := TrackerSettings{
+		Name:         name,
+		Enabled:      o.Enabled == nil || *o.Enabled,
+		Concurrency:  o.Concurrency,
+		Statuses:     c.Statuses,
+		Filters:      c.Filters,
+		Prompt:       firstNonBlank(o.Prompt, c.Prompt, DefaultPrompts[name]),
+		ResumePrompt: firstNonBlank(o.ResumePrompt, c.ResumePrompt, DefaultResumePrompts[name]),
+		Dispatcher:   c.Dispatcher.clone(),
+	}
+	if len(o.Statuses) > 0 {
+		ts.Statuses = o.Statuses
+	}
+	if o.Filters != nil {
+		ts.Filters = *o.Filters
+	} else if name != TrackerGitHub {
+		// Repositories are GitHub's; other trackers keep the label filters.
+		ts.Filters.Repositories = nil
+	}
+	err := o.Dispatcher.apply(&ts.Dispatcher)
+	if ts.Dispatcher.CLI.Title == "" {
+		ts.Dispatcher.CLI.Title = DefaultTitles[name]
+	}
+	return ts, err
+}
+
+func (c *Config) validateTracker(name string, o *Overrides, ts TrackerSettings, add func(string, ...any)) {
+	// Name the key the user has to fix: the tracker's own or the shared one.
+	statusKey := "statuses"
+	if len(o.Statuses) > 0 {
+		statusKey = name + ".statuses"
+	}
+	if len(ts.Statuses) == 0 {
+		add("statuses: required (map of role -> status name), shared or as %s.statuses", name)
+	}
+	for _, role := range RequiredRoles {
+		if len(ts.Statuses) > 0 && strings.TrimSpace(ts.Statuses[role]) == "" {
+			add("%s.%s: required", statusKey, role)
+		}
+	}
+	seenName := map[string]string{}
+	for _, role := range sortedKeys(ts.Statuses) {
+		status := ts.Statuses[role]
+		if !roleName.MatchString(role) {
+			add("%s.%s: role names must be lower_snake_case", statusKey, role)
+		}
+		if strings.TrimSpace(status) == "" {
+			add("%s.%s: empty status name", statusKey, role)
+			continue
+		}
+		key := status
+		if name == TrackerJira {
+			key = strings.ToLower(status) // Jira status names are case-insensitive
+		}
+		if other, ok := seenName[key]; ok && (role == RoleReady || role == RoleInProgress || other == RoleReady || other == RoleInProgress) {
+			add("%s.%s and %s.%s: %q cannot be shared with ready or in_progress", statusKey, other, statusKey, role, status)
+		}
+		seenName[key] = role
+	}
+	if o.Concurrency < 0 {
+		add("%s.concurrency: must not be negative", name)
+	}
+	filterKey := "filters"
+	if o.Filters != nil {
+		filterKey = name + ".filters"
+	}
+	for _, r := range ts.Filters.Repositories {
+		if name != TrackerGitHub {
+			add("%s.repositories: not supported for %s", filterKey, name)
+			break
+		}
+		if !strings.Contains(r, "/") {
+			add("%s.repositories: %q must be owner/name", filterKey, r)
+		}
+	}
+	dispKey := "dispatcher"
+	if len(o.Dispatcher.nodes) > 0 {
+		dispKey = name + ".dispatcher"
+	}
+	ts.Dispatcher.validate(dispKey, add)
+}
+
+func (d *Dispatcher) validate(key string, add func(string, ...any)) {
+	switch d.Type {
+	case DispatcherWebhook:
+	case DispatcherCLI:
+		cli := d.CLI
+		if (cli.Provider == "") != (cli.Model == "") {
+			add("%s.cli: provider and model must be set together", key)
+		}
+		if len(cli.Options) > 0 && cli.Model == "" {
+			add("%s.cli.options: needs provider and model", key)
+		}
+		if cli.Branch != "" && cli.Worktree == "" {
+			add("%s.cli.branch: needs %s.cli.worktree (the base ref)", key, key)
+		}
+	default:
+		add("%s.type: must be %q or %q", key, DispatcherWebhook, DispatcherCLI)
+	}
+}
+
+func firstNonBlank(values ...string) string {
+	for _, v := range values {
+		if strings.TrimSpace(v) != "" {
+			return v
+		}
+	}
+	return ""
+}
+
+func sortedKeys(m map[string]string) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+// Trackers returns the effective settings of every configured tracker, in
+// poll order. It is filled by Validate (and Load).
+func (c *Config) Trackers() []TrackerSettings { return c.trackers }
+
+// Tracker returns the effective settings of a configured tracker.
+func (c *Config) Tracker(name string) (TrackerSettings, bool) {
+	for _, t := range c.trackers {
+		if t.Name == name {
+			return t, true
+		}
+	}
+	return TrackerSettings{}, false
+}
+
+// RoleNames returns the configured status roles, sorted.
+func (t TrackerSettings) RoleNames() []string { return sortedKeys(t.Statuses) }
+
 // WebhookURL resolves the webhook URL from the environment or the config.
-func (c *Config) WebhookURL() (string, error) {
-	w := c.Dispatcher.Webhook
+func (d Dispatcher) WebhookURL() (string, error) {
+	w := d.Webhook
 	if v := strings.TrimSpace(os.Getenv(w.URLEnv)); v != "" {
 		return v, nil
 	}
@@ -363,14 +619,14 @@ func (c *Config) WebhookURL() (string, error) {
 }
 
 // WebhookSecret returns the optional HMAC signing secret.
-func (c *Config) WebhookSecret() string {
-	return os.Getenv(c.Dispatcher.Webhook.SecretEnv)
+func (d Dispatcher) WebhookSecret() string {
+	return os.Getenv(d.Webhook.SecretEnv)
 }
 
 // CLIProject returns the T3 project argument for `t3 thread start`.
-func (c *Config) CLIProject() string {
-	if c.Dispatcher.CLI.Project != "" {
-		p := c.Dispatcher.CLI.Project
+func (c *Config) CLIProject(d Dispatcher) string {
+	if d.CLI.Project != "" {
+		p := d.CLI.Project
 		if !filepath.IsAbs(p) && (strings.HasPrefix(p, ".") || strings.ContainsRune(p, os.PathSeparator)) {
 			return filepath.Join(c.Dir(), p)
 		}

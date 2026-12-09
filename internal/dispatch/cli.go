@@ -272,7 +272,7 @@ func (c *CLI) show(ctx context.Context, id string) (thread, error) {
 	return res.Thread, nil
 }
 
-// SessionState implements Tracker.
+// SessionState implements SessionTracker.
 func (c *CLI) SessionState(ctx context.Context, id string) (SessionState, error) {
 	th, err := c.show(ctx, id)
 	if err != nil {

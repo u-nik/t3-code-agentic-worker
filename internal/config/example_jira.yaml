@@ -1,0 +1,26 @@
+
+# Jira project to take work items from, through the Atlassian CLI (acli).
+# Log in once with `acli jira auth login`.
+jira:
+  # Project key, e.g. TEAM for the work item TEAM-123.
+  project: TEAM
+  # Optional JQL that narrows down the work items (without ORDER BY).
+  # jql: labels = agent AND component = Backend
+  # order_by: Rank ASC         # priority order; Rank is the board order
+  # site: acme.atlassian.net   # default: the site acli is logged in to
+  # command: acli
+  # The shared settings below (statuses, filters, dispatcher, prompt,
+  # resume_prompt) can be set here for Jira only. Also:
+  # enabled: false             # keep Jira configured but switched off
+  # concurrency: 1             # at most this many of the shared sessions
+  # statuses:                  # Jira's status names, if they differ from the shared ones
+  #   ready: Selected for Development
+  #   in_progress: In Progress
+  #   question: Waiting for Info
+  #   review: In Review
+  #   failed: Blocked
+  # dispatcher:
+  #   webhook:                 # with several trackers, each needs its own T3 Code task
+  #     url_env: T3AW_JIRA_WEBHOOK_URL
+  #   cli:
+  #     branch: "feature/{{.issue.key}}-{{.issue.slug}}"

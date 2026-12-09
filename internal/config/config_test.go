@@ -36,17 +36,24 @@ func TestLoadDefaults(t *testing.T) {
 	if cfg.GitHub.Host != "github.com" || cfg.GitHub.StatusField != "Status" {
 		t.Errorf("github defaults: %+v", cfg.GitHub)
 	}
+	if cfg.Jira != nil || len(cfg.Trackers()) != 1 {
+		t.Errorf("only github is configured: %+v", cfg.Trackers())
+	}
 	if cfg.Concurrency != 1 || cfg.PollInterval.Duration != time.Minute {
 		t.Errorf("concurrency/poll defaults: %d %s", cfg.Concurrency, cfg.PollInterval)
 	}
 	if cfg.Dispatcher.Type != DispatcherWebhook || cfg.Dispatcher.Webhook.URLEnv != "T3AW_WEBHOOK_URL" {
 		t.Errorf("dispatcher defaults: %+v", cfg.Dispatcher)
 	}
-	if cfg.Prompt != DefaultPrompt || cfg.ResumePrompt != DefaultResumePrompt {
+	gh, ok := cfg.Tracker(TrackerGitHub)
+	if !ok || !gh.Enabled || gh.Prompt != DefaultPrompts[TrackerGitHub] || gh.ResumePrompt != DefaultResumePrompts[TrackerGitHub] {
 		t.Error("expected default prompts")
 	}
-	if cfg.CLIProject() != dir {
-		t.Errorf("cli project = %s, want %s", cfg.CLIProject(), dir)
+	if gh.Dispatcher.CLI.Title != "#{{.issue.number}} {{.issue.title}}" || gh.Statuses[RoleReady] != "Ready" {
+		t.Errorf("github settings: %+v", gh)
+	}
+	if cfg.CLIProject(gh.Dispatcher) != dir {
+		t.Errorf("cli project = %s, want %s", cfg.CLIProject(gh.Dispatcher), dir)
 	}
 }
 
@@ -69,12 +76,12 @@ func TestLocalOverride(t *testing.T) {
 		t.Error("base statuses lost")
 	}
 	t.Setenv("T3AW_WEBHOOK_URL", "")
-	u, err := cfg.WebhookURL()
+	u, err := cfg.Dispatcher.WebhookURL()
 	if err != nil || u != "http://127.0.0.1:3773/api/hooks/a/b" {
 		t.Errorf("webhook url = %q, %v", u, err)
 	}
 	t.Setenv("T3AW_WEBHOOK_URL", "http://env/api/hooks/x/y")
-	if u, _ := cfg.WebhookURL(); u != "http://env/api/hooks/x/y" {
+	if u, _ := cfg.Dispatcher.WebhookURL(); u != "http://env/api/hooks/x/y" {
 		t.Errorf("env must win, got %q", u)
 	}
 }
@@ -104,15 +111,26 @@ func TestDurations(t *testing.T) {
 
 func TestValidate(t *testing.T) {
 	cases := map[string]string{
-		"github.owner":       "github: {project: 1}\nstatuses: {ready: A, in_progress: B, question: C}\n",
-		"statuses.question":  "github: {owner: a, project: 1}\nstatuses: {ready: A, in_progress: B}\n",
-		"cannot be shared":   "github: {owner: a, project: 1}\nstatuses: {ready: A, in_progress: A, question: C}\n",
-		"lower_snake_case":   "github: {owner: a, project: 1}\nstatuses: {ready: A, in_progress: B, question: C, In-Review: D}\n",
-		"dispatcher.type":    minimal + "dispatcher: {type: carrier-pigeon}\n",
-		"provider and model": minimal + "dispatcher: {type: cli, cli: {provider: claudeAgent}}\n",
-		"needs dispatcher":   minimal + "dispatcher: {type: cli, cli: {branch: x}}\n",
-		"poll_interval":      minimal + "poll_interval: 1s\n",
-		"owner/name":         minimal + "filters: {repositories: [backend]}\n",
+		"github.owner":                        "github: {project: 1}\nstatuses: {ready: A, in_progress: B, question: C}\n",
+		"statuses.question":                   "github: {owner: a, project: 1}\nstatuses: {ready: A, in_progress: B}\n",
+		"cannot be shared":                    "github: {owner: a, project: 1}\nstatuses: {ready: A, in_progress: A, question: C}\n",
+		"lower_snake_case":                    "github: {owner: a, project: 1}\nstatuses: {ready: A, in_progress: B, question: C, In-Review: D}\n",
+		"dispatcher.type":                     minimal + "dispatcher: {type: carrier-pigeon}\n",
+		"provider and model":                  minimal + "dispatcher: {type: cli, cli: {provider: claudeAgent}}\n",
+		"needs dispatcher":                    minimal + "dispatcher: {type: cli, cli: {branch: x}}\n",
+		"poll_interval":                       minimal + "poll_interval: 1s\n",
+		"owner/name":                          minimal + "filters: {repositories: [backend]}\n",
+		"github or jira: required":            "statuses: {ready: A, in_progress: B, question: C}\n",
+		"jira.project: required":              "jira: {jql: x}\nstatuses: {ready: A, in_progress: B, question: C}\n",
+		"is not a project key":                "jira: {project: team-1}\nstatuses: {ready: A, in_progress: B, question: C}\n",
+		"must not contain ORDER BY":           "jira: {project: TEAM, jql: 'labels = a order by rank'}\nstatuses: {ready: A, in_progress: B, question: C}\n",
+		"jira.statuses.question: required":    minimal + "jira: {project: TEAM, statuses: {ready: A, in_progress: B}}\n",
+		"statuses.in_progress and jira.statu": minimal + "jira: {project: TEAM, statuses: {ready: Ready, in_progress: READY, question: C}}\n",
+		"jira.filters.repositories: not sup":  minimal + "jira: {project: TEAM, filters: {repositories: [a/b]}}\n",
+		"jira.concurrency: must not be neg":   minimal + "jira: {project: TEAM, concurrency: -1}\n",
+		"jira.dispatcher.cli: provider":       minimal + "jira: {project: TEAM, dispatcher: {type: cli, cli: {model: x}}}\n",
+		"field nope not found":                minimal + "jira: {project: TEAM, dispatcher: {nope: 1}}\n",
+		"statuses: required":                  "jira: {project: TEAM}\n",
 	}
 	for want, content := range cases {
 		dir := t.TempDir()
@@ -140,18 +158,95 @@ func TestFind(t *testing.T) {
 }
 
 func TestExampleIsValid(t *testing.T) {
+	for _, trackers := range [][]string{nil, {TrackerJira}, {TrackerJira, TrackerGitHub}} {
+		dir := t.TempDir()
+		cfg, err := Load(write(t, dir, FileName, Example(trackers...)))
+		if err != nil {
+			t.Fatalf("%v: %v", trackers, err)
+		}
+		if len(trackers) == 0 {
+			trackers = []string{TrackerGitHub}
+		}
+		if len(cfg.Trackers()) != len(trackers) {
+			t.Errorf("%v: trackers = %+v", trackers, cfg.Trackers())
+		}
+		for _, name := range trackers {
+			ts, ok := cfg.Tracker(name)
+			if !ok {
+				t.Fatalf("%v: %s missing", trackers, name)
+			}
+			if strings.TrimSpace(ts.Prompt) != strings.TrimSpace(DefaultPrompts[name]) {
+				t.Errorf("%v: %s example prompt differs from the default prompt", trackers, name)
+			}
+			if strings.TrimSpace(ts.ResumePrompt) != strings.TrimSpace(DefaultResumePrompts[name]) {
+				t.Errorf("%v: %s example resume_prompt differs from the default", trackers, name)
+			}
+			if ts.Dispatcher.CLI.Title != DefaultTitles[name] {
+				t.Errorf("%v: %s title = %q", trackers, name, ts.Dispatcher.CLI.Title)
+			}
+		}
+		if len(trackers) > 1 && cfg.Prompt != "" {
+			t.Errorf("%v: with several trackers the prompts belong to the tracker sections", trackers)
+		}
+		if cfg.Concurrency != 2 || cfg.Statuses[RoleFailed] != "Blocked" {
+			t.Errorf("unexpected example values: %d %v", cfg.Concurrency, cfg.Statuses)
+		}
+	}
+}
+
+func TestTrackerOverrides(t *testing.T) {
 	dir := t.TempDir()
-	cfg, err := Load(write(t, dir, FileName, Example()))
+	path := write(t, dir, FileName, `
+github: {owner: acme, project: 3, concurrency: 1}
+jira:
+  project: team
+  enabled: false
+  statuses: {ready: Selected, in_progress: In Progress, question: Waiting}
+  prompt: "Jira {{.issue.key}}"
+  dispatcher:
+    webhook: {url_env: JIRA_HOOK}
+    cli: {branch: "f/{{.issue.key}}", worktree: main}
+statuses: {ready: Ready, in_progress: In Progress, question: Needs Info}
+filters: {repositories: [acme/app], labels: [agent]}
+prompt: "shared {{.issue.title}}"
+dispatcher:
+  type: cli
+  webhook: {headers: {X-A: "1"}}
+  cli: {title: "T {{.issue.title}}", options: {effort: high}, provider: p, model: m}
+`)
+	write(t, dir, LocalFileName, "jira:\n  enabled: true\n  dispatcher:\n    cli: {options: {fast: \"true\"}}\n")
+	cfg, err := Load(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.TrimSpace(cfg.Prompt) != strings.TrimSpace(DefaultPrompt) {
-		t.Error("example prompt differs from the default prompt")
+	gh, _ := cfg.Tracker(TrackerGitHub)
+	j, ok := cfg.Tracker(TrackerJira)
+	if !ok || !j.Enabled {
+		t.Fatalf("jira must be enabled by the local file: %+v", j)
 	}
-	if strings.TrimSpace(cfg.ResumePrompt) != strings.TrimSpace(DefaultResumePrompt) {
-		t.Error("example resume_prompt differs from the default resume prompt")
+	if cfg.Jira.Project != "TEAM" || cfg.Jira.OrderBy != "Rank ASC" || cfg.Jira.Command != "acli" {
+		t.Errorf("jira defaults: %+v", cfg.Jira)
 	}
-	if cfg.Concurrency != 2 || cfg.Statuses[RoleFailed] != "Blocked" {
-		t.Errorf("unexpected example values: %d %v", cfg.Concurrency, cfg.Statuses)
+	if gh.Concurrency != 1 || j.Concurrency != 0 {
+		t.Errorf("concurrency: %d %d", gh.Concurrency, j.Concurrency)
+	}
+	if gh.Statuses["ready"] != "Ready" || j.Statuses["ready"] != "Selected" {
+		t.Errorf("statuses: %v / %v", gh.Statuses, j.Statuses)
+	}
+	if len(gh.Filters.Repositories) != 1 || len(j.Filters.Repositories) != 0 || j.Filters.Labels[0] != "agent" {
+		t.Errorf("filters: %+v / %+v", gh.Filters, j.Filters)
+	}
+	if gh.Prompt != "shared {{.issue.title}}" || j.Prompt != "Jira {{.issue.key}}" || j.ResumePrompt != DefaultResumePrompts[TrackerJira] {
+		t.Errorf("prompts: %q / %q", gh.Prompt, j.Prompt)
+	}
+	d := j.Dispatcher
+	if d.Type != DispatcherCLI || d.Webhook.URLEnv != "JIRA_HOOK" || d.CLI.Branch != "f/{{.issue.key}}" || d.CLI.Title != "T {{.issue.title}}" {
+		t.Errorf("jira dispatcher: %+v", d)
+	}
+	if d.CLI.Options["effort"] != "high" || d.CLI.Options["fast"] != "true" || d.Webhook.Headers["X-A"] != "1" {
+		t.Errorf("maps must merge: %v %v", d.CLI.Options, d.Webhook.Headers)
+	}
+	if _, ok := cfg.Dispatcher.CLI.Options["fast"]; ok || gh.Dispatcher.CLI.Branch != "" || gh.Dispatcher.Webhook.URLEnv != "T3AW_WEBHOOK_URL" {
+		t.Errorf("an override must not leak into the shared settings: %+v", gh.Dispatcher)
 	}
 }

@@ -1,0 +1,256 @@
+package jira
+
+import (
+	"context"
+	"encoding/json"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/u-nik/t3-code-agentic-worker/internal/config"
+	"github.com/u-nik/t3-code-agentic-worker/internal/jira/jiratest"
+	"github.com/u-nik/t3-code-agentic-worker/internal/prompt"
+)
+
+var roles = map[string]string{"ready": "Ready", "in_progress": "In Progress", "question": "needs info", "review": "In Review", "failed": "Blocked"}
+
+func fake() *jiratest.Fake {
+	return jiratest.New(
+		&jiratest.Issue{ID: "1", Key: "TEAM-1", Summary: "First", Status: "Ready", Labels: []string{"agent"}, Reporter: "Grace",
+			Description: map[string]any{"type": "doc", "version": 1, "content": []any{
+				map[string]any{"type": "paragraph", "content": []any{map[string]any{"type": "text", "text": "Do it."}}},
+			}}},
+		&jiratest.Issue{ID: "2", Key: "TEAM-2", Summary: "Backlog item", Status: "To Do"},
+		&jiratest.Issue{ID: "3", Key: "TEAM-3", Summary: "Waiting", Status: "Needs Info"},
+		&jiratest.Issue{ID: "4", Key: "TEAM-4", Summary: "Done", Status: "Done"},
+	)
+}
+
+func open(t *testing.T, f *jiratest.Fake, o Options) *Tracker {
+	t.Helper()
+	o.Run = f.Run
+	if o.Project == "" {
+		o.Project = "team"
+	}
+	if o.Statuses == nil {
+		o.Statuses = roles
+	}
+	tr, err := Open(context.Background(), o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return tr
+}
+
+func TestOpenAndItems(t *testing.T) {
+	f := fake()
+	tr := open(t, f, Options{JQL: "labels = agent", OrderBy: "Rank ASC"})
+	p := tr.Project()
+	if p.Title != "Team (TEAM)" || p.URL != "https://acme.atlassian.net/browse/TEAM" {
+		t.Errorf("project = %+v", p)
+	}
+	if got := tr.Statuses().All; !reflect.DeepEqual(got, []string{"Ready", "In Progress", "needs info", "In Review", "Blocked"}) {
+		t.Errorf("statuses in workflow order = %v", got)
+	}
+	want := `project = "TEAM" AND status in ("Ready", "In Progress", "needs info", "In Review", "Blocked") AND (labels = agent) ORDER BY Rank ASC`
+	if tr.Query() != want {
+		t.Errorf("query\n got %s\nwant %s", tr.Query(), want)
+	}
+	items, err := tr.Items(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 2 {
+		t.Fatalf("only items in a configured status, got %+v", items)
+	}
+	first := items[0]
+	if first.ID != "jira:1" || first.Ref != "TEAM-1" || first.Number != 1 || first.URL != "https://acme.atlassian.net/browse/TEAM-1" || !first.HasLabel("AGENT") {
+		t.Errorf("item = %+v", first)
+	}
+	// Jira returns "READY"/"NEEDS INFO"; the tracker reports the configured spelling.
+	if first.Status != "Ready" || items[1].Status != "needs info" || !first.Open() {
+		t.Errorf("statuses: %q %q", first.Status, items[1].Status)
+	}
+	body, err := tr.Body(context.Background(), first)
+	if err != nil || body != "Do it." {
+		t.Errorf("body = %q, %v", body, err)
+	}
+}
+
+func TestDoneIsClosed(t *testing.T) {
+	f := fake()
+	tr := open(t, f, Options{Statuses: map[string]string{"ready": "Ready", "in_progress": "In Progress", "question": "Needs Info", "review": "Done"}})
+	items, _ := tr.Items(context.Background())
+	var done []string
+	for _, it := range items {
+		if it.Closed {
+			done = append(done, it.Ref)
+		}
+	}
+	if !reflect.DeepEqual(done, []string{"TEAM-4"}) {
+		t.Errorf("closed = %v", done)
+	}
+}
+
+func TestOpenErrors(t *testing.T) {
+	f := fake()
+	_, err := Open(context.Background(), Options{Project: "TEAM", Run: f.Run, Statuses: map[string]string{"ready": "Selected", "in_progress": "In Progress", "question": "Wait"}})
+	if err == nil || !strings.Contains(err.Error(), `statuses.ready: "Selected"`) || !strings.Contains(err.Error(), `statuses.question: "Wait"`) || strings.Contains(err.Error(), "in_progress") {
+		t.Fatalf("unknown statuses: %v", err)
+	}
+
+	f = fake()
+	f.LoggedOut = true
+	if _, err := Open(context.Background(), Options{Project: "TEAM", Run: f.Run, Statuses: roles}); err == nil || !strings.Contains(err.Error(), "acli jira auth login") {
+		t.Fatalf("logged out: %v", err)
+	}
+	// With a configured site acli's login is not asked for the site.
+	tr := open(t, f, Options{Site: "https://other.atlassian.net/"})
+	if tr.ProjectData()["site"] != "other.atlassian.net" {
+		t.Errorf("site = %v", tr.ProjectData()["site"])
+	}
+
+	if _, err := Open(context.Background(), Options{Project: "NOPE", Run: fake().Run, Statuses: roles}); err == nil || !strings.Contains(err.Error(), "NOPE") {
+		t.Fatalf("unknown project: %v", err)
+	}
+}
+
+func TestSetStatus(t *testing.T) {
+	f := fake()
+	tr := open(t, f, Options{})
+	items, _ := tr.Items(context.Background())
+	it := items[0]
+	if err := tr.SetStatus(context.Background(), it, "in_progress"); err != nil {
+		t.Fatal(err)
+	}
+	if f.Status("TEAM-1") != "In Progress" {
+		t.Errorf("status = %s", f.Status("TEAM-1"))
+	}
+	// Already there: no transition.
+	it.Status = "In Progress"
+	if err := tr.SetStatus(context.Background(), it, "in_progress"); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.Transitions(); !reflect.DeepEqual(got, []string{"TEAM-1=In Progress"}) {
+		t.Errorf("transitions = %v", got)
+	}
+	// acli exits successfully when the workflow has no such transition.
+	f.NoTransition = map[string]bool{"TEAM-1": true}
+	err := tr.SetStatus(context.Background(), it, "review")
+	if err == nil || !strings.Contains(err.Error(), "No allowed transitions") {
+		t.Fatalf("refused transition must fail, got %v", err)
+	}
+	if err := tr.SetStatus(context.Background(), it, "nope"); err == nil {
+		t.Error("unknown role must fail")
+	}
+}
+
+func TestIssueDataAndDefaultPrompts(t *testing.T) {
+	tr := open(t, fake(), Options{})
+	items, _ := tr.Items(context.Background())
+	data := tr.IssueData(items[0], "Do it.")
+	if data["key"] != "TEAM-1" || data["number"] != 1 || data["author"] != "Grace" || data["slug"] != "first" || data["type"] != "Story" {
+		t.Errorf("issue data = %v", data)
+	}
+	for _, k := range tr.IssueFields() {
+		if _, ok := data[k]; !ok {
+			t.Errorf("IssueFields lists %q, which IssueData lacks", k)
+		}
+	}
+	w := prompt.Worker{Name: "t3aw", Version: "1"}
+	it, body := tr.Sample()
+	modes := map[string]prompt.Data{
+		"sample":       prompt.New(Name, tr.ProjectData(), tr.IssueData(it, body), tr.Statuses(), w),
+		"placeholders": prompt.New(Name, tr.ProjectData(), prompt.PlaceholderIssue(tr.IssueFields()), tr.Statuses(), w),
+	}
+	for name, d := range modes {
+		for _, tmpl := range []string{config.DefaultPrompts[Name], config.DefaultResumePrompts[Name], config.DefaultTitles[Name]} {
+			out, err := prompt.Render("prompt", tmpl, d)
+			if err != nil {
+				t.Fatalf("%s: %v", name, err)
+			}
+			if strings.Contains(out, "gh project") || strings.Contains(out, "<no value>") {
+				t.Errorf("%s: GitHub instructions in the Jira prompt:\n%s", name, out)
+			}
+		}
+	}
+	out, _ := prompt.Render("prompt", config.DefaultPrompts[Name], modes["sample"])
+	for _, want := range []string{"acli jira workitem transition --key TEAM-42", `"needs info"`, "feature/TEAM-42-sample-work-item"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("prompt misses %q:\n%s", want, out)
+		}
+	}
+}
+
+func TestQuote(t *testing.T) {
+	if got := Quote(`In "Review" \ now`); got != `"In \"Review\" \\ now"` {
+		t.Errorf("got %s", got)
+	}
+}
+
+func TestTransitionOutput(t *testing.T) {
+	a := &ACLI{Command: "acli", Timeout: 1, Run: func(context.Context, string, ...string) ([]byte, error) {
+		return []byte("not json"), nil
+	}}
+	if err := a.Transition(context.Background(), "TEAM-1", "Done"); err == nil {
+		t.Error("unexpected output must fail")
+	}
+}
+
+func TestADFText(t *testing.T) {
+	doc := `{"type":"doc","version":1,"content":[
+		{"type":"heading","attrs":{"level":2},"content":[{"type":"text","text":"Goal"}]},
+		{"type":"paragraph","content":[
+			{"type":"text","text":"Use "},{"type":"text","text":"acli","marks":[{"type":"code"}]},
+			{"type":"text","text":" and "},{"type":"text","text":"docs","marks":[{"type":"link","attrs":{"href":"https://x.test"}}]},
+			{"type":"hardBreak"},{"type":"mention","attrs":{"text":"@Ada"}},{"type":"text","text":" ","marks":[]},
+			{"type":"emoji","attrs":{"shortName":":ok:","text":"👍"}}]},
+		{"type":"bulletList","content":[
+			{"type":"listItem","content":[{"type":"paragraph","content":[{"type":"text","text":"one"}]},
+				{"type":"orderedList","attrs":{"order":3},"content":[{"type":"listItem","content":[{"type":"paragraph","content":[{"type":"text","text":"nested"}]}]}]}]},
+			{"type":"listItem","content":[{"type":"paragraph","content":[{"type":"text","text":"two","marks":[{"type":"strong"}]}]}]}]},
+		{"type":"taskList","content":[{"type":"taskItem","attrs":{"state":"DONE"},"content":[{"type":"text","text":"done"}]}]},
+		{"type":"codeBlock","attrs":{"language":"go"},"content":[{"type":"text","text":"x := 1"}]},
+		{"type":"blockquote","content":[{"type":"paragraph","content":[{"type":"text","text":"quoted"}]}]},
+		{"type":"table","content":[
+			{"type":"tableRow","content":[{"type":"tableHeader","content":[{"type":"paragraph","content":[{"type":"text","text":"A"}]}]},{"type":"tableHeader","content":[{"type":"paragraph","content":[{"type":"text","text":"B"}]}]}]},
+			{"type":"tableRow","content":[{"type":"tableCell","content":[{"type":"paragraph","content":[{"type":"text","text":"1"}]}]},{"type":"tableCell","content":[{"type":"paragraph","content":[{"type":"text","text":"2|3"}]}]}]}]},
+		{"type":"mediaSingle","content":[{"type":"media","attrs":{"alt":"shot.png"}}]},
+		{"type":"rule"}]}`
+	want := "## Goal\n\n" +
+		"Use `acli` and [docs](https://x.test)\n@Ada 👍\n\n" +
+		"- one\n  3. nested\n- **two**\n\n" +
+		"- [x] done\n\n" +
+		"```go\nx := 1\n```\n\n" +
+		"> quoted\n\n" +
+		"| A | B |\n| --- | --- |\n| 1 | 2\\|3 |\n\n" +
+		"[attachment: shot.png]\n\n" +
+		"---"
+	if got := ADFText(json.RawMessage(doc)); got != want {
+		t.Errorf("got\n%s\n\nwant\n%s", got, want)
+	}
+	if got := ADFText(json.RawMessage(`"plain text"`)); got != "plain text" {
+		t.Errorf("string description = %q", got)
+	}
+	if got := ADFText(json.RawMessage(`null`)); got != "" {
+		t.Errorf("null description = %q", got)
+	}
+}
+
+func TestSearchArgs(t *testing.T) {
+	f := fake()
+	tr := open(t, f, Options{})
+	if _, err := tr.Items(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	last := f.Calls[len(f.Calls)-1]
+	for _, want := range []string{"--paginate", "--json", "--fields key,summary,status"} {
+		if !strings.Contains(last, want) {
+			t.Errorf("search call %q misses %q", last, want)
+		}
+	}
+	if !slices.ContainsFunc(f.Calls, func(c string) bool { return strings.HasPrefix(c, "jira auth status") }) {
+		t.Error("the site must come from acli without jira.site")
+	}
+}

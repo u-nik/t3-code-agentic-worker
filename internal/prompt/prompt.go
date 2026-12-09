@@ -1,5 +1,6 @@
-// Package prompt builds template data for an issue and renders the prompt,
-// title and branch templates.
+// Package prompt renders the prompt, title and branch templates. The data
+// comes from the tracker plugins; this package only assembles the parts all
+// trackers share.
 package prompt
 
 import (
@@ -8,8 +9,6 @@ import (
 	"strings"
 	"text/template"
 	"unicode"
-
-	"github.com/u-nik/t3-code-agentic-worker/internal/github"
 )
 
 // Data is the template data. Keys mirror the JSON body sent to webhooks, so
@@ -23,66 +22,17 @@ type Worker struct {
 	Version string
 }
 
-// Statuses maps status roles to option names and option ids.
+// Statuses maps status roles to status names and, where the tracker has
+// them, status ids.
 type Statuses struct {
-	Names map[string]string // role -> option name
-	IDs   map[string]string // role -> option id
-	All   []string          // all option names of the field
+	Names map[string]string // role -> status name
+	IDs   map[string]string // role -> status (option) id
+	All   []string          // all status names, in workflow order
 }
 
-// IssueFields lists the keys of .issue, in documentation order.
-var IssueFields = []string{
-	"number", "title", "body", "url", "slug", "repository", "repo_owner",
-	"repo_name", "labels", "assignees", "author", "item_id", "node_id",
-}
-
-// Build returns template data for a concrete issue.
-func Build(p *github.Project, item github.Item, body string, st Statuses, w Worker) Data {
-	is := item.Issue
-	issue := map[string]any{
-		"number":     is.Number,
-		"title":      is.Title,
-		"body":       body,
-		"url":        is.URL,
-		"slug":       Slug(is.Title),
-		"repository": is.Repository,
-		"repo_owner": is.RepoOwner,
-		"repo_name":  is.RepoName,
-		"labels":     nonNil(is.Labels),
-		"assignees":  nonNil(is.Assignees),
-		"author":     is.Author,
-		"item_id":    item.ID,
-		"node_id":    is.NodeID,
-	}
-	return base(p, st, w, issue)
-}
-
-// Placeholders returns template data where every issue-specific value is a
-// T3 Code webhook placeholder such as {{body.issue.number}}. Rendering the
-// prompt with it yields a prompt for a T3 Code scheduled task with a webhook
-// trigger: the instructions stay trusted, T3 Code fills in issue data.
-func Placeholders(p *github.Project, st Statuses, w Worker) Data {
-	issue := map[string]any{}
-	for _, k := range IssueFields {
-		issue[k] = "{{body.issue." + k + "}}"
-	}
-	return base(p, st, w, issue)
-}
-
-// Sample returns template data for a made-up issue, used to validate templates.
-func Sample(p *github.Project, st Statuses, w Worker) Data {
-	item := github.Item{
-		ID: "PVTI_sample",
-		Issue: &github.Issue{
-			NodeID: "I_sample", Number: 42, Title: "Sample issue", URL: "https://github.com/acme/app/issues/42",
-			Repository: "acme/app", RepoOwner: "acme", RepoName: "app", Author: "octocat",
-			Labels: []string{"enhancement"}, Assignees: []string{"octocat"},
-		},
-	}
-	return Build(p, item, "Sample body", st, w)
-}
-
-func base(p *github.Project, st Statuses, w Worker, issue map[string]any) Data {
+// New assembles the template data of one work item: issue and project come
+// from the tracker, the rest is the same for every tracker.
+func New(tracker string, project, issue map[string]any, st Statuses, w Worker) Data {
 	status := map[string]any{}
 	for k, v := range st.Names {
 		status[k] = v
@@ -92,25 +42,31 @@ func base(p *github.Project, st Statuses, w Worker, issue map[string]any) Data {
 		statusID[k] = v
 	}
 	return Data{
-		"issue": issue,
-		"project": map[string]any{
-			"id":              p.ID,
-			"host":            p.Host,
-			"owner":           p.Owner,
-			"number":          p.Number,
-			"title":           p.Title,
-			"url":             p.URL,
-			"status_field":    p.StatusField.Name,
-			"status_field_id": p.StatusField.ID,
-		},
+		"tracker":   tracker,
+		"issue":     issue,
+		"project":   project,
 		"status":    status,
 		"status_id": statusID,
-		"statuses":  nonNil(st.All),
+		"statuses":  NonNil(st.All),
 		"worker":    map[string]any{"name": w.Name, "version": w.Version},
 	}
 }
 
-func nonNil(s []string) []string {
+// PlaceholderIssue returns issue data where every field is a T3 Code webhook
+// placeholder such as {{body.issue.number}}. Rendering the prompt with it
+// yields a prompt for a T3 Code scheduled task with a webhook trigger: the
+// instructions stay trusted, T3 Code fills in issue data.
+func PlaceholderIssue(fields []string) map[string]any {
+	issue := map[string]any{}
+	for _, k := range fields {
+		issue[k] = "{{body.issue." + k + "}}"
+	}
+	return issue
+}
+
+// NonNil returns s, or an empty slice instead of nil so that templates and
+// JSON get [] instead of null.
+func NonNil(s []string) []string {
 	if s == nil {
 		return []string{}
 	}

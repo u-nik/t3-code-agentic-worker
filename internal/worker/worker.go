@@ -1,5 +1,6 @@
-// Package worker watches a GitHub project and starts T3 Code sessions for
-// issues in the ready status, up to the configured concurrency.
+// Package worker watches one or more trackers (GitHub, Jira, …) and starts
+// T3 Code sessions for work items in the ready status, up to the configured
+// concurrency, which all trackers share.
 package worker
 
 import (
@@ -7,46 +8,51 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/u-nik/t3-code-agentic-worker/internal/config"
 	"github.com/u-nik/t3-code-agentic-worker/internal/dispatch"
-	"github.com/u-nik/t3-code-agentic-worker/internal/github"
 	"github.com/u-nik/t3-code-agentic-worker/internal/prompt"
 	"github.com/u-nik/t3-code-agentic-worker/internal/state"
+	"github.com/u-nik/t3-code-agentic-worker/internal/tracker"
 )
 
-// Board is the subset of the GitHub client the worker needs.
-type Board interface {
-	Items(ctx context.Context, p *github.Project) ([]github.Item, error)
-	IssueBody(ctx context.Context, issueNodeID string) (string, error)
-	SetStatus(ctx context.Context, p *github.Project, itemID, optionID string) error
+// Source is one tracker the worker takes work items from, with its
+// effective settings and its dispatcher.
+type Source struct {
+	Tracker  tracker.Tracker
+	Settings config.TrackerSettings
+	// Dispatcher starts the sessions; nil for read-only use (status, prompt).
+	Dispatcher dispatch.Dispatcher
 }
+
+// Name returns the tracker's name.
+func (s *Source) Name() string { return s.Tracker.Name() }
 
 // Worker runs the poll loop.
 type Worker struct {
-	Config     *config.Config
-	Project    *github.Project
-	Board      Board
-	Dispatcher dispatch.Dispatcher
-	State      *state.Store
-	Log        *slog.Logger
-	Info       prompt.Worker
-	DryRun     bool
-	Now        func() time.Time
+	// Config holds the shared settings: concurrency, poll interval, stale_after.
+	Config  *config.Config
+	Sources []*Source
+	State   *state.Store
+	Log     *slog.Logger
+	Info    prompt.Worker
+	DryRun  bool
+	Now     func() time.Time
 
-	statuses prompt.Statuses
-	backoff  map[string]retry // item id -> retry state after failed starts
+	backoff map[string]retry // item id -> retry state after failed starts
+	turn    int              // index of the source whose turn it is to start next
 }
 
-// retry tracks failed start attempts of one issue.
+// retry tracks failed start attempts of one item.
 type retry struct {
 	failures int
 	until    time.Time
 }
 
-// maxBackoff caps the wait before retrying an issue whose start failed.
+// maxBackoff caps the wait before retrying an item whose start failed.
 const maxBackoff = 30 * time.Minute
 
 // TickResult summarizes one poll cycle.
@@ -59,72 +65,72 @@ type TickResult struct {
 	WouldStart []string // dry run
 }
 
-// Statuses resolves the configured status roles against the project's status
-// field. It fails if a configured status does not exist.
-func Statuses(cfg *config.Config, p *github.Project) (prompt.Statuses, error) {
-	st := prompt.Statuses{Names: map[string]string{}, IDs: map[string]string{}, All: p.StatusField.OptionNames()}
-	var missing []string
-	for _, role := range cfg.RoleNames() {
-		name := cfg.Statuses[role]
-		id, ok := p.StatusField.OptionID(name)
-		if !ok {
-			missing = append(missing, fmt.Sprintf("statuses.%s: %q", role, name))
-			continue
-		}
-		st.Names[role] = name
-		st.IDs[role] = id
-	}
-	if len(missing) > 0 {
-		return st, fmt.Errorf("status options not found in field %q of project %q:\n  - %s\navailable options: %s",
-			p.StatusField.Name, p.Title, strings.Join(missing, "\n  - "), quoteAll(st.All))
-	}
-	return st, nil
-}
-
-func quoteAll(s []string) string {
-	q := make([]string, len(s))
-	for i, x := range s {
-		q[i] = fmt.Sprintf("%q", x)
-	}
-	return strings.Join(q, ", ")
-}
-
-// Init resolves statuses and checks that the templates render.
+// Init checks that the templates of every source render.
 func (w *Worker) Init() error {
 	if w.Now == nil {
 		w.Now = time.Now
 	}
-	st, err := Statuses(w.Config, w.Project)
-	if err != nil {
-		return err
+	if len(w.Sources) == 0 {
+		return errors.New("no tracker to watch")
 	}
-	w.statuses = st
-	sample := prompt.Sample(w.Project, st, w.Info)
-	if _, err := prompt.Render("prompt", w.Config.Prompt, sample); err != nil {
-		return err
-	}
-	if _, err := prompt.Render("resume_prompt", w.Config.ResumePrompt, sample); err != nil {
-		return err
-	}
-	if _, err := w.renderTitle(sample); err != nil {
-		return err
-	}
-	if _, err := w.renderBranch(sample); err != nil {
-		return err
+	for _, src := range w.Sources {
+		if err := w.checkTemplates(src); err != nil {
+			return err
+		}
 	}
 	return nil
 }
 
-// StatusInfo exposes the resolved statuses.
-func (w *Worker) StatusInfo() prompt.Statuses { return w.statuses }
+func (w *Worker) checkTemplates(src *Source) error {
+	it, body := src.Tracker.Sample()
+	sample := w.data(src, it, body)
+	hint := func(err error) error {
+		if strings.Contains(err.Error(), "map has no entry") && len(w.Sources) > 1 {
+			return fmt.Errorf("%s: %w\nhint: a top-level prompt is shared by all trackers; set %s.prompt and %s.resume_prompt (or remove the top-level ones to use the built-in prompts)", src.Name(), err, src.Name(), src.Name())
+		}
+		return fmt.Errorf("%s: %w", src.Name(), err)
+	}
+	if _, err := prompt.Render("prompt", src.Settings.Prompt, sample); err != nil {
+		return hint(err)
+	}
+	if _, err := prompt.Render("resume_prompt", src.Settings.ResumePrompt, sample); err != nil {
+		return hint(err)
+	}
+	if _, err := renderTitle(src, sample); err != nil {
+		return hint(err)
+	}
+	if _, err := renderBranch(src, sample); err != nil {
+		return hint(err)
+	}
+	return nil
+}
+
+// Source returns the source of a tracker.
+func (w *Worker) Source(name string) (*Source, bool) {
+	for _, s := range w.Sources {
+		if s.Name() == name {
+			return s, true
+		}
+	}
+	return nil, false
+}
 
 // Run polls until ctx is cancelled.
 func (w *Worker) Run(ctx context.Context) error {
-	w.Log.Info("watching project",
-		"project", w.Project.Title, "url", w.Project.URL,
-		"ready", w.statuses.Names[config.RoleReady], "concurrency", w.Config.Concurrency,
-		"interval", w.Config.PollInterval.String(), "dispatcher", w.Dispatcher.Name(),
-		"state", w.State.Path(), "dry_run", w.DryRun)
+	for _, src := range w.Sources {
+		p := src.Tracker.Project()
+		attrs := []any{"tracker", src.Name(), "project", p.Title, "url", p.URL,
+			"ready", src.Tracker.Statuses().Names[config.RoleReady]}
+		if src.Settings.Concurrency > 0 {
+			attrs = append(attrs, "max_sessions", src.Settings.Concurrency)
+		}
+		if src.Dispatcher != nil {
+			attrs = append(attrs, "dispatcher", src.Dispatcher.Name())
+		}
+		w.Log.Info("watching project", attrs...)
+	}
+	w.Log.Info("worker started", "concurrency", w.Config.Concurrency,
+		"interval", w.Config.PollInterval.String(), "state", w.State.Path(), "dry_run", w.DryRun)
 	ticker := time.NewTicker(w.Config.PollInterval.Duration)
 	defer ticker.Stop()
 	for {
@@ -133,8 +139,8 @@ func (w *Worker) Run(ctx context.Context) error {
 				return nil
 			}
 			if dispatch.IsConfigError(err) {
-				// Every issue would fail the same way; stop instead of
-				// moving issues back and forth on every poll.
+				// Every work item would fail the same way; stop instead of
+				// moving items back and forth on every poll.
 				return err
 			}
 			w.Log.Error("poll failed", "err", err)
@@ -148,72 +154,157 @@ func (w *Worker) Run(ctx context.Context) error {
 	}
 }
 
+// queue holds the ready items of one source during a tick.
+type queue struct {
+	src   *Source
+	index int // of src in Sources
+	items []tracker.Item
+	free  int // slots this source may still take; -1 = no own limit
+}
+
 // Tick runs one poll cycle: release finished sessions, then start new ones.
+// A tracker that cannot be polled is skipped; the others go on.
 func (w *Worker) Tick(ctx context.Context) (TickResult, error) {
 	var res TickResult
-	items, err := w.Board.Items(ctx, w.Project)
-	if err != nil {
-		return res, fmt.Errorf("loading project items: %w", err)
-	}
-	byID := make(map[string]github.Item, len(items))
-	for _, it := range items {
-		byID[it.ID] = it
-	}
-
-	res.Released = w.reconcile(ctx, byID)
-	w.forgetFinished(byID)
-
-	ready := w.Candidates(items)
-	res.Ready = len(ready)
-	res.Running = w.State.Len()
-	free := w.Config.Concurrency - res.Running
-	if free <= 0 || len(ready) == 0 {
-		w.Log.Debug("poll", "running", res.Running, "ready", res.Ready, "free", max(free, 0))
-		return res, nil
-	}
-	for _, it := range ready {
-		if free == 0 {
-			break
-		}
-		if err := ctx.Err(); err != nil {
-			res.Running = w.State.Len()
-			return res, err
-		}
-		if w.DryRun {
-			res.WouldStart = append(res.WouldStart, it.Issue.Ref())
-			w.Log.Info("dry run: would start session", "issue", it.Issue.Ref(), "title", it.Issue.Title)
-			free--
+	var errs []error
+	var queues []*queue
+	for i, src := range w.Sources {
+		items, err := src.Tracker.Items(ctx)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%s: loading work items: %w", src.Name(), err))
 			continue
 		}
-		if err := w.start(ctx, it); err != nil {
-			res.Failed = append(res.Failed, it.Issue.Ref())
+		byID := make(map[string]tracker.Item, len(items))
+		for _, it := range items {
+			byID[it.ID] = it
+		}
+		res.Released = append(res.Released, w.reconcile(ctx, src, byID)...)
+		w.forgetFinished(src, byID)
+		ready := w.Candidates(src, items)
+		res.Ready += len(ready)
+		queues = append(queues, &queue{src: src, index: i, items: ready, free: w.sourceFree(src)})
+	}
+
+	res.Running = w.Running()
+	free := w.Config.Concurrency - res.Running
+	if free > 0 && res.Ready > 0 {
+		if err := w.fill(ctx, queues, free, &res); err != nil {
+			errs = append(errs, err)
+		}
+	} else {
+		w.Log.Debug("poll", "running", res.Running, "ready", res.Ready, "free", max(free, 0))
+	}
+	res.Running = w.Running()
+	return res, errors.Join(errs...)
+}
+
+// fill starts sessions for ready items. The sources take turns, also across
+// polls, so that one tracker with a long queue does not starve the others;
+// each source stops at its own limit.
+func (w *Worker) fill(ctx context.Context, queues []*queue, free int, res *TickResult) error {
+	n := len(w.Sources)
+	// Start with the source whose turn it is.
+	slices.SortFunc(queues, func(a, b *queue) int {
+		return (a.index-w.turn+n)%n - (b.index-w.turn+n)%n
+	})
+	for free > 0 {
+		progressed := false
+		for _, q := range queues {
+			if free == 0 {
+				break
+			}
+			if q.free == 0 {
+				continue
+			}
+			started, err := w.startNext(ctx, q, res)
+			if err != nil {
+				return err
+			}
+			if started {
+				free--
+				if q.free > 0 {
+					q.free--
+				}
+				w.turn = (q.index + 1) % n
+				progressed = true
+			}
+		}
+		if !progressed {
+			return nil
+		}
+	}
+	return nil
+}
+
+// startNext starts the first item of the queue that does not fail. It
+// reports whether it started (or, in a dry run, would start) one.
+func (w *Worker) startNext(ctx context.Context, q *queue, res *TickResult) (bool, error) {
+	for len(q.items) > 0 {
+		it := q.items[0]
+		q.items = q.items[1:]
+		if err := ctx.Err(); err != nil {
+			return false, err
+		}
+		if w.DryRun {
+			res.WouldStart = append(res.WouldStart, it.Ref)
+			w.Log.Info("dry run: would start session", "tracker", q.src.Name(), "issue", it.Ref, "title", it.Title)
+			return true, nil
+		}
+		if err := w.start(ctx, q.src, it); err != nil {
+			res.Failed = append(res.Failed, it.Ref)
 			if dispatch.IsConfigError(err) {
-				res.Running = w.State.Len()
-				return res, fmt.Errorf("could not start a session for %s, stopping: %w", it.Issue.Ref(), err)
+				return false, fmt.Errorf("could not start a session for %s, stopping: %w", it.Ref, err)
 			}
 			wait := w.recordFailure(it.ID)
-			w.Log.Error("could not start session", "issue", it.Issue.Ref(), "err", err, "retry_in", wait.String())
+			w.Log.Error("could not start session", "issue", it.Ref, "err", err, "retry_in", wait.String())
 			continue
 		}
 		delete(w.backoff, it.ID)
-		res.Started = append(res.Started, it.Issue.Ref())
-		free--
+		res.Started = append(res.Started, it.Ref)
+		return true, nil
 	}
-	res.Running = w.State.Len()
-	return res, nil
+	return false, nil
 }
 
-// Candidates returns open issues in the ready status that pass the filters,
-// in board order.
-func (w *Worker) Candidates(items []github.Item) []github.Item {
-	readyName := w.Config.Statuses[config.RoleReady]
-	f := w.Config.Filters
-	var out []github.Item
-	for _, it := range items {
-		if it.Archived || it.Issue == nil || it.Status != readyName {
-			continue
+// Running returns the number of claimed items of the watched trackers.
+func (w *Worker) Running() int {
+	n := 0
+	for _, c := range w.State.Claims() {
+		if _, ok := w.Source(c.TrackerName()); ok {
+			n++
 		}
-		if !strings.EqualFold(it.Issue.State, "OPEN") {
+	}
+	return n
+}
+
+// Claims returns the claims of a source.
+func (w *Worker) Claims(src *Source) []*state.Claim {
+	var out []*state.Claim
+	for _, c := range w.State.Claims() {
+		if c.TrackerName() == src.Name() {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+// sourceFree returns how many more sessions a source may start under its
+// own limit, or -1 without one.
+func (w *Worker) sourceFree(src *Source) int {
+	if src.Settings.Concurrency <= 0 {
+		return -1
+	}
+	return max(src.Settings.Concurrency-len(w.Claims(src)), 0)
+}
+
+// Candidates returns the open items of a source in the ready status that
+// pass the filters, in priority order.
+func (w *Worker) Candidates(src *Source, items []tracker.Item) []tracker.Item {
+	readyName := src.Tracker.Statuses().Names[config.RoleReady]
+	f := src.Settings.Filters
+	var out []tracker.Item
+	for _, it := range items {
+		if !it.Open() || it.Status != readyName {
 			continue
 		}
 		if w.State.Has(it.ID) {
@@ -222,10 +313,10 @@ func (w *Worker) Candidates(items []github.Item) []github.Item {
 		if r, ok := w.backoff[it.ID]; ok && w.now().Before(r.until) {
 			continue
 		}
-		if len(f.Repositories) > 0 && !containsFold(f.Repositories, it.Issue.Repository) {
+		if len(f.Repositories) > 0 && !containsFold(f.Repositories, it.Repository) {
 			continue
 		}
-		if !hasAll(it.Issue, f.Labels) || hasAny(it.Issue, f.ExcludeLabels) {
+		if !hasAll(it, f.Labels) || hasAny(it, f.ExcludeLabels) {
 			continue
 		}
 		out = append(out, it)
@@ -233,7 +324,7 @@ func (w *Worker) Candidates(items []github.Item) []github.Item {
 	return out
 }
 
-// recordFailure schedules the next attempt for an issue whose start failed:
+// recordFailure schedules the next attempt for an item whose start failed:
 // two poll intervals after the first failure, doubling up to maxBackoff.
 func (w *Worker) recordFailure(itemID string) time.Duration {
 	if w.backoff == nil {
@@ -258,33 +349,33 @@ func (w *Worker) now() time.Time {
 	return w.Now()
 }
 
-// reconcile releases claims whose sessions are over.
-func (w *Worker) reconcile(ctx context.Context, byID map[string]github.Item) []string {
-	inProgress := w.Config.Statuses[config.RoleInProgress]
-	tracker, _ := w.Dispatcher.(dispatch.Tracker)
+// reconcile releases the claims of a source whose sessions are over.
+func (w *Worker) reconcile(ctx context.Context, src *Source, byID map[string]tracker.Item) []string {
+	inProgress := src.Tracker.Statuses().Names[config.RoleInProgress]
+	sessions, _ := src.Dispatcher.(dispatch.SessionTracker)
 	var released []string
-	for _, c := range w.State.Claims() {
+	for _, c := range w.Claims(src) {
 		it, ok := byID[c.ItemID]
 		reason := ""
 		switch {
-		case !ok || it.Archived:
-			reason = "item removed from project"
-		case it.Issue != nil && !strings.EqualFold(it.Issue.State, "OPEN"):
+		case !ok || it.Removed:
+			reason = "item no longer on the board"
+		case it.Closed:
 			reason = "issue closed"
 		case it.Status != inProgress:
 			reason = fmt.Sprintf("status is now %q", it.Status)
 		}
-		if reason == "" && tracker != nil && c.Trackable && c.SessionID != "" {
-			ss, err := tracker.SessionState(ctx, c.SessionID)
+		if reason == "" && sessions != nil && c.Trackable && c.SessionID != "" {
+			ss, err := sessions.SessionState(ctx, c.SessionID)
 			switch {
 			case err != nil:
 				w.Log.Warn("could not check session", "issue", c.IssueRef, "session", c.SessionID, "err", err)
 			case !ss.Active:
 				reason = fmt.Sprintf("session ended (%s) without a status change", ss.Status)
-				w.markFailed(ctx, c)
+				w.markFailed(ctx, src, it)
 			}
 		}
-		if reason == "" && w.Config.StaleAfter.Duration > 0 && w.Now().Sub(c.ClaimedAt) > w.Config.StaleAfter.Duration {
+		if reason == "" && w.Config.StaleAfter.Duration > 0 && w.now().Sub(c.ClaimedAt) > w.Config.StaleAfter.Duration {
 			reason = fmt.Sprintf("stale after %s; the issue stays in %q", w.Config.StaleAfter.String(), inProgress)
 			w.Log.Warn("releasing stale session", "issue", c.IssueRef, "since", c.ClaimedAt.Format(time.RFC3339))
 		}
@@ -301,55 +392,70 @@ func (w *Worker) reconcile(ctx context.Context, byID map[string]github.Item) []s
 	return released
 }
 
-// forgetFinished drops the previous sessions of issues that cannot come back
-// to ready: closed, archived or removed from the project.
-func (w *Worker) forgetFinished(byID map[string]github.Item) {
-	err := w.State.Prune(func(itemID string) bool {
-		it, ok := byID[itemID]
-		return ok && !it.Archived && it.Issue != nil && strings.EqualFold(it.Issue.State, "OPEN")
+// forgetFinished drops the previous sessions of a source's items that cannot
+// come back to ready: closed, archived or no longer on the board.
+func (w *Worker) forgetFinished(src *Source, byID map[string]tracker.Item) {
+	err := w.State.Prune(func(c *state.Claim) bool {
+		if c.TrackerName() != src.Name() {
+			return true
+		}
+		it, ok := byID[c.ItemID]
+		return ok && it.Open()
 	})
 	if err != nil {
 		w.Log.Error("could not update state file", "err", err)
 	}
 }
 
-func (w *Worker) markFailed(ctx context.Context, c *state.Claim) {
-	id, ok := w.statuses.IDs[config.RoleFailed]
+func (w *Worker) markFailed(ctx context.Context, src *Source, it tracker.Item) {
+	name, ok := src.Tracker.Statuses().Names[config.RoleFailed]
 	if !ok {
 		return
 	}
-	if err := w.Board.SetStatus(ctx, w.Project, c.ItemID, id); err != nil {
-		w.Log.Error("could not set failed status", "issue", c.IssueRef, "err", err)
+	if err := src.Tracker.SetStatus(ctx, it, config.RoleFailed); err != nil {
+		w.Log.Error("could not set failed status", "issue", it.Ref, "err", err)
 		return
 	}
-	w.Log.Warn("session ended without a status change, moved issue", "issue", c.IssueRef, "status", w.statuses.Names[config.RoleFailed])
+	w.Log.Warn("session ended without a status change, moved issue", "issue", it.Ref, "status", name)
+}
+
+func (w *Worker) data(src *Source, it tracker.Item, body string) prompt.Data {
+	t := src.Tracker
+	return prompt.New(t.Name(), t.ProjectData(), t.IssueData(it, body), t.Statuses(), w.Info)
+}
+
+// Placeholders returns the template data for the prompt of a T3 Code webhook
+// task: issue fields are webhook placeholders.
+func (w *Worker) Placeholders(src *Source) prompt.Data {
+	t := src.Tracker
+	return prompt.New(t.Name(), t.ProjectData(), prompt.PlaceholderIssue(t.IssueFields()), t.Statuses(), w.Info)
 }
 
 // Request renders the dispatch request for an item.
-func (w *Worker) Request(ctx context.Context, it github.Item) (dispatch.Request, error) {
-	body, err := w.Board.IssueBody(ctx, it.Issue.NodeID)
+func (w *Worker) Request(ctx context.Context, src *Source, it tracker.Item) (dispatch.Request, error) {
+	body, err := src.Tracker.Body(ctx, it)
 	if err != nil {
 		return dispatch.Request{}, fmt.Errorf("loading issue body: %w", err)
 	}
-	data := prompt.Build(w.Project, it, body, w.statuses, w.Info)
-	text, err := prompt.Render("prompt", w.Config.Prompt, data)
+	data := w.data(src, it, body)
+	text, err := prompt.Render("prompt", src.Settings.Prompt, data)
 	if err != nil {
 		return dispatch.Request{}, err
 	}
-	resume, err := prompt.Render("resume_prompt", w.Config.ResumePrompt, data)
+	resume, err := prompt.Render("resume_prompt", src.Settings.ResumePrompt, data)
 	if err != nil {
 		return dispatch.Request{}, err
 	}
-	title, err := w.renderTitle(data)
+	title, err := renderTitle(src, data)
 	if err != nil {
 		return dispatch.Request{}, err
 	}
-	branch, err := w.renderBranch(data)
+	branch, err := renderBranch(src, data)
 	if err != nil {
 		return dispatch.Request{}, err
 	}
 	return dispatch.Request{
-		DispatchID:   fmt.Sprintf("%s:%d", it.ID, w.Now().Unix()),
+		DispatchID:   fmt.Sprintf("%s:%d", it.ID, w.now().Unix()),
 		Data:         data,
 		Prompt:       text,
 		Title:        title,
@@ -358,52 +464,54 @@ func (w *Worker) Request(ctx context.Context, it github.Item) (dispatch.Request,
 	}, nil
 }
 
-func (w *Worker) renderTitle(data prompt.Data) (string, error) {
-	t, err := prompt.Render("title", w.Config.Dispatcher.CLI.Title, data)
+func renderTitle(src *Source, data prompt.Data) (string, error) {
+	t, err := prompt.Render("title", src.Settings.Dispatcher.CLI.Title, data)
 	return strings.TrimSpace(t), err
 }
 
-func (w *Worker) renderBranch(data prompt.Data) (string, error) {
-	if w.Config.Dispatcher.CLI.Branch == "" {
+func renderBranch(src *Source, data prompt.Data) (string, error) {
+	if src.Settings.Dispatcher.CLI.Branch == "" {
 		return "", nil
 	}
-	b, err := prompt.Render("branch", w.Config.Dispatcher.CLI.Branch, data)
+	b, err := prompt.Render("branch", src.Settings.Dispatcher.CLI.Branch, data)
 	return strings.TrimSpace(b), err
 }
 
 // start claims an item (status -> in_progress), then dispatches a session:
-// a new one, or the issue's previous session continues. If dispatching fails,
+// a new one, or the item's previous session continues. If dispatching fails,
 // the status is reverted to ready.
-func (w *Worker) start(ctx context.Context, it github.Item) error {
-	req, err := w.Request(ctx, it)
+func (w *Worker) start(ctx context.Context, src *Source, it tracker.Item) error {
+	req, err := w.Request(ctx, src, it)
 	if err != nil {
 		return err
 	}
-	if prev, ok := w.State.Previous(it.ID); ok && prev.Trackable && prev.Dispatcher == w.Dispatcher.Name() {
+	if prev, ok := w.State.Previous(it.ID); ok && prev.Trackable && prev.Dispatcher == src.Dispatcher.Name() {
 		req.Previous = prev.SessionID
 	}
 	// Finish claim + dispatch + revert even if shutdown starts meanwhile.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
 	defer cancel()
 
-	inProgress := w.statuses.IDs[config.RoleInProgress]
-	if err := w.Board.SetStatus(ctx, w.Project, it.ID, inProgress); err != nil {
+	if err := src.Tracker.SetStatus(ctx, it, config.RoleInProgress); err != nil {
 		return fmt.Errorf("claiming issue: %w", err)
 	}
+	claimed := it
+	claimed.Status = src.Tracker.Statuses().Names[config.RoleInProgress]
 	claim := &state.Claim{
 		ItemID:     it.ID,
-		IssueRef:   it.Issue.Ref(),
-		URL:        it.Issue.URL,
-		Dispatcher: w.Dispatcher.Name(),
-		ClaimedAt:  w.Now(),
+		Tracker:    src.Name(),
+		IssueRef:   it.Ref,
+		URL:        it.URL,
+		Dispatcher: src.Dispatcher.Name(),
+		ClaimedAt:  w.now(),
 	}
 	if err := w.State.Put(claim); err != nil {
-		w.revert(ctx, it)
+		w.revert(ctx, src, claimed)
 		return fmt.Errorf("saving state: %w", err)
 	}
-	sess, err := w.Dispatcher.Dispatch(ctx, req)
+	sess, err := src.Dispatcher.Dispatch(ctx, req)
 	if err != nil {
-		w.revert(ctx, it)
+		w.revert(ctx, src, claimed)
 		if delErr := w.State.Delete(it.ID); delErr != nil {
 			err = errors.Join(err, delErr)
 		}
@@ -414,7 +522,7 @@ func (w *Worker) start(ctx context.Context, it github.Item) error {
 	if err := w.State.Put(claim); err != nil {
 		w.Log.Error("could not save session id", "issue", claim.IssueRef, "err", err)
 	}
-	attrs := []any{"issue", claim.IssueRef, "title", it.Issue.Title, "dispatcher", w.Dispatcher.Name(), "session", sess.ID}
+	attrs := []any{"tracker", src.Name(), "issue", claim.IssueRef, "title", it.Title, "dispatcher", src.Dispatcher.Name(), "session", sess.ID}
 	if sess.Note != "" {
 		attrs = append(attrs, "note", sess.Note)
 	}
@@ -426,13 +534,12 @@ func (w *Worker) start(ctx context.Context, it github.Item) error {
 	return nil
 }
 
-func (w *Worker) revert(ctx context.Context, it github.Item) {
-	ready := w.statuses.IDs[config.RoleReady]
-	if err := w.Board.SetStatus(ctx, w.Project, it.ID, ready); err != nil {
-		w.Log.Error("could not revert status to ready; fix it on the board", "issue", it.Issue.Ref(), "err", err)
+func (w *Worker) revert(ctx context.Context, src *Source, it tracker.Item) {
+	if err := src.Tracker.SetStatus(ctx, it, config.RoleReady); err != nil {
+		w.Log.Error("could not revert status to ready; fix it on the board", "issue", it.Ref, "err", err)
 		return
 	}
-	w.Log.Warn("reverted status to ready", "issue", it.Issue.Ref())
+	w.Log.Warn("reverted status to ready", "issue", it.Ref)
 }
 
 func containsFold(list []string, s string) bool {
@@ -444,18 +551,18 @@ func containsFold(list []string, s string) bool {
 	return false
 }
 
-func hasAll(is *github.Issue, labels []string) bool {
+func hasAll(it tracker.Item, labels []string) bool {
 	for _, l := range labels {
-		if !is.HasLabel(l) {
+		if !it.HasLabel(l) {
 			return false
 		}
 	}
 	return true
 }
 
-func hasAny(is *github.Issue, labels []string) bool {
+func hasAny(it tracker.Item, labels []string) bool {
 	for _, l := range labels {
-		if is.HasLabel(l) {
+		if it.HasLabel(l) {
 			return true
 		}
 	}

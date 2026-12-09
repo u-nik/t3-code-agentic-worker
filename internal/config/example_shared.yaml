@@ -1,0 +1,53 @@
+
+# Map of role -> exact status name, shared by all trackers (a tracker section
+# can have its own). ready, in_progress and question are required. Every role
+# is available in the prompt as {{.status.<role>}}; for GitHub also its option
+# id as {{.status_id.<role>}}.
+statuses:
+  ready: Ready              # work items in this status are picked up
+  in_progress: In Progress  # set by t3aw right before a session starts
+  question: Needs Info      # the agent sets this when it asks a question
+  review: In Review         # the agent sets this when its pull request is ready
+  failed: Blocked           # the agent sets this on errors; t3aw also uses it when a
+                            # tracked session ends without a status change
+
+# Optional filters for work items in the ready status.
+filters:
+  repositories: []          # GitHub only, e.g. [my-org/backend]; empty = all repositories
+  labels: []                # work items must have all of these labels
+  exclude_labels: []        # work items with any of these labels are skipped
+
+# Maximum number of sessions running at the same time. With several trackers
+# the slots are shared: trackers with ready work items take turns.
+concurrency: 2
+# How often the trackers are polled.
+poll_interval: 60s
+# Release a slot when a session has been running for longer than this (0 = never).
+stale_after: 0
+
+dispatcher:
+  # webhook: call a T3 Code scheduled task with a webhook trigger.
+  # cli:     start the session with `t3 thread start` on this machine.
+  type: webhook
+  webhook:
+    # The URL contains a secret token. Prefer the environment variable or
+    # agentic-worker.local.yaml over committing it here.
+    url_env: T3AW_WEBHOOK_URL
+    # Optional HMAC-SHA256 signature (hex, prefix "sha256=") of the raw body.
+    secret_env: T3AW_WEBHOOK_SECRET
+    signature_header: X-T3AW-Signature-256
+  cli:
+    command: t3
+    # project: .                 # T3 project id or a path inside the project
+    # Provider instance id and model. Required unless the T3 project has a
+    # default model; `t3 thread list --json` shows the ids your threads use.
+    # provider: claudeAgent
+    # model: claude-opus-5-5
+    # options:
+    #   effort: high
+    # Recommended: give every session its own worktree instead of the project folder.
+    # worktree: origin/main      # base ref for the new worktree
+    # branch: "feature/{{.issue.number}}-{{.issue.slug}}"
+    # Session title. Default: "#{{.issue.number}} {{.issue.title}}" for GitHub,
+    # "{{.issue.key}} {{.issue.title}}" for Jira.
+    # title: "#{{.issue.number}} {{.issue.title}}"

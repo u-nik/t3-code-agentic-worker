@@ -48,8 +48,8 @@ type SessionState struct {
 	Active bool
 }
 
-// Tracker reports the state of sessions it started.
-type Tracker interface {
+// SessionTracker reports the state of sessions it started.
+type SessionTracker interface {
 	SessionState(ctx context.Context, id string) (SessionState, error)
 }
 
