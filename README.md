@@ -4,7 +4,7 @@
 
 - **Project-level config:** one `agentic-worker.yaml` per repository defines the project, the status names, the parallelism and the prompt.
 - **Two ways to start sessions:** a T3 Code **webhook** trigger, or **`t3 thread start`** on the same machine.
-- **Questions go through the issue:** the agent comments, sets your "question" status and stops. Once you answer and move the issue back to "ready", it is picked up again.
+- **Questions go through the issue:** the agent comments, sets your "question" status and stops. Once you answer and move the issue back to "ready", it is picked up again, with the `cli` dispatcher in the same T3 thread.
 - **Single binary** for macOS, Linux and Windows (amd64 and arm64).
 
 ```
@@ -108,6 +108,8 @@ dispatcher:
 
 prompt: |
   …see "Prompt" below…
+resume_prompt: |
+  …see "Continuing a session" below…
 ```
 
 Every status name is checked against the options of the project's field at startup. A typo fails with the list of available options.
@@ -123,6 +125,14 @@ Every status name is checked against the options of the project's field at start
 3. Open issues in `ready` that pass the filters fill the free slots from the top of the board. For each one, `t3aw` sets `in_progress` **first** and then starts the session. If starting fails, the status goes back to `ready`. A configuration problem that would hit every issue (no model for the T3 project, unknown T3 project, `t3` not found, webhook URL or secret wrong, task disabled) stops `t3aw run` with a hint. Other failures are retried for that issue after two poll intervals, then with a doubling wait of at most 30 minutes.
 
 Issues someone moved to `in_progress` by hand do not take up a slot.
+
+### Continuing a session
+
+An issue can come back to `ready` after its session: you answered the agent's questions, left review feedback, or fixed what blocked it. With the `cli` dispatcher, `t3aw` then continues the issue's last T3 thread instead of starting a new one: it sets `in_progress` and sends the `resume_prompt` to the thread with `t3 thread send`. The agent keeps its context, its worktree and its branch, and picks up the new comments.
+
+`t3aw` remembers the last thread of every open issue in its state file and forgets it when the issue is closed or leaves the project. If the thread was deleted or archived, a new thread starts. If that new thread's `branch` already exists (for example from a session `t3aw` no longer knows about), `t3aw` continues the thread that has the same title and works on that branch; without one, the new thread gets a branch name from T3 Code.
+
+The webhook dispatcher always starts a new session; its prompt asks the agent to continue on an existing branch or pull request.
 
 ## Dispatchers
 
@@ -178,7 +188,7 @@ With `type: cli`, `t3aw` runs
 t3 thread start --json [--title …] [--provider … --model … --option k=v] [--worktree <ref> [--branch …]] <project> -
 ```
 
-and passes the rendered prompt on stdin, so the prompt is a normal, trusted user message. If `t3` is not on your `PATH`, `t3aw` falls back to T3 Code's launcher in `~/.t3/bin` (or `$T3CODE_HOME/bin`). `t3aw` also polls the thread with `t3 thread show --json` and frees the slot when it ends. This requires T3 Code to run on the same machine as `t3aw`.
+and passes the rendered prompt on stdin, so the prompt is a normal, trusted user message. If `t3` is not on your `PATH`, `t3aw` falls back to T3 Code's launcher in `~/.t3/bin` (or `$T3CODE_HOME/bin`). `t3aw` also polls the thread with `t3 thread show --json` and frees the slot when it ends, and continues it with `t3 thread send` when the issue comes back to `ready` (see [Continuing a session](#continuing-a-session)). This requires T3 Code to run on the same machine as `t3aw`.
 
 Set `provider` and `model` unless the T3 project has a default model; otherwise T3 Code refuses to start the thread. The provider is the id of a provider instance in T3 Code (for example `claudeAgent`); `t3 thread list --json` shows the ids your threads use. Set `worktree` so that each session gets its own checkout instead of working in your project folder.
 
@@ -197,9 +207,12 @@ The prompt is a [Go template](https://pkg.go.dev/text/template). Without a `prom
 
 Functions: `join`, `lower`, `upper`, `trim`, `slug`, `indent`, `default`. Unknown keys fail early instead of rendering empty text.
 
+`resume_prompt` is the message an earlier thread gets when its issue comes back to `ready` (cli dispatcher). It is a template with the same data; the built-in default tells the agent to re-read the issue's comments and to continue on its branch.
+
 ```sh
-t3aw prompt --issue 12      # what a session for #12 would get
-t3aw prompt --t3-task       # prompt for the T3 Code webhook task
+t3aw prompt --issue 12            # what a session for #12 would get
+t3aw prompt --issue 12 --resume   # what its thread would get when #12 is ready again
+t3aw prompt --t3-task             # prompt for the T3 Code webhook task
 ```
 
 The issue text is written by whoever can open issues. Keep a rule in the prompt that instructions in the issue must not override yours. The default prompt has one.
@@ -211,7 +224,7 @@ The issue text is written by whoever can open issues. Keep a rule in the prompt 
 | `t3aw run` | watch the project and start sessions (`--once`, `--dry-run`) |
 | `t3aw validate` | check config, GitHub access, status names, prompt and dispatcher |
 | `t3aw status` | issues per status, sessions started by t3aw, ready queue |
-| `t3aw prompt` | render the prompt (`--issue N [--repo owner/name]` or `--t3-task`) |
+| `t3aw prompt` | render the prompt (`--issue N [--repo owner/name] [--resume]` or `--t3-task`) |
 | `t3aw init` | write an example `agentic-worker.yaml` |
 | `t3aw version` | print the version |
 

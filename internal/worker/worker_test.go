@@ -373,3 +373,58 @@ func TestBackoffAfterFailure(t *testing.T) {
 		t.Errorf("backoff must be capped at %s, got %s", maxBackoff, wait)
 	}
 }
+
+func TestReadyAgainContinuesPreviousSession(t *testing.T) {
+	for _, trackable := range []bool{true, false} {
+		board := &fakeBoard{items: []github.Item{issue("a", 1, "Ready")}}
+		d := trackingDispatcher{&fakeDispatcher{trackOK: trackable}}
+		w := newWorker(t, "", board, d)
+		if _, err := w.Tick(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if d.reqs[0].Previous != "" {
+			t.Errorf("first start must not resume, got %q", d.reqs[0].Previous)
+		}
+
+		// The agent asks a question; a human answers and moves the issue back.
+		board.setStatus("a", "Needs Info")
+		if res, _ := w.Tick(context.Background()); len(res.Released) != 1 {
+			t.Fatalf("released %v", res.Released)
+		}
+		board.setStatus("a", "Ready")
+		if res, _ := w.Tick(context.Background()); len(res.Started) != 1 {
+			t.Fatalf("started %v", res.Started)
+		}
+		want := ""
+		if trackable {
+			want = "s-a" // only a trackable session (a T3 thread) can continue
+		}
+		if got := d.reqs[1].Previous; got != want {
+			t.Errorf("trackable=%v: previous = %q, want %q", trackable, got, want)
+		}
+		if !strings.Contains(d.reqs[1].ResumePrompt, "acme/app#1") || !strings.Contains(d.reqs[1].ResumePrompt, "`o-q`") {
+			t.Errorf("resume prompt = %s", d.reqs[1].ResumePrompt)
+		}
+	}
+}
+
+func TestClosedIssueForgetsPreviousSession(t *testing.T) {
+	board := &fakeBoard{items: []github.Item{issue("a", 1, "Ready"), issue("b", 2, "Ready")}}
+	w := newWorker(t, "concurrency: 2\n", board, &fakeDispatcher{trackOK: true})
+	if _, err := w.Tick(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	board.mu.Lock()
+	board.items[0].Issue.State = "CLOSED"
+	board.items[1].Status = "In Review"
+	board.mu.Unlock()
+	if res, _ := w.Tick(context.Background()); len(res.Released) != 2 {
+		t.Fatalf("released %v", res.Released)
+	}
+	if _, ok := w.State.Previous("a"); ok {
+		t.Error("a closed issue must not keep its session")
+	}
+	if _, ok := w.State.Previous("b"); !ok {
+		t.Error("an issue in review must keep its session for review feedback")
+	}
+}

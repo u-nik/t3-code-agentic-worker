@@ -15,6 +15,13 @@ type Request struct {
 	Prompt     string
 	Title      string
 	Branch     string
+	// ResumePrompt is sent instead of Prompt when the issue continues in an
+	// earlier session.
+	ResumePrompt string
+	// Previous is the id of the issue's last session, if t3aw started one.
+	// Dispatchers that can continue a session send ResumePrompt to it instead
+	// of starting a new one.
+	Previous string
 }
 
 // Session identifies a started session.
@@ -25,6 +32,8 @@ type Session struct {
 	Trackable bool
 	// Note is an optional human-readable remark (e.g. a duplicate delivery).
 	Note string
+	// Resumed is true when an earlier session continues instead of a new one.
+	Resumed bool
 }
 
 // Dispatcher starts sessions.

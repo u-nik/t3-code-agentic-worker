@@ -194,6 +194,16 @@ func TestValidateAndPrompt(t *testing.T) {
 	if !strings.Contains(out, "acme/app#2 – Issue i2") {
 		t.Errorf("issue prompt:\n%s", out)
 	}
+	out, err = run(t, "prompt", "--issue", "2", "--resume", "-c", cfgPath)
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	if !strings.Contains(out, "acme/app#2 is back in \"Ready\"") {
+		t.Errorf("resume prompt:\n%s", out)
+	}
+	if _, err := run(t, "prompt", "--t3-task", "--resume", "-c", cfgPath); err == nil {
+		t.Error("--resume without --issue must fail")
+	}
 	if _, err := run(t, "prompt", "-c", cfgPath); err == nil {
 		t.Error("prompt without flags must fail")
 	}

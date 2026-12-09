@@ -97,11 +97,44 @@ func (c *CLI) StartArgs(req Request) []string {
 	return append(args, c.Project, "-")
 }
 
-// Dispatch implements Dispatcher.
+// Dispatch implements Dispatcher. An issue with a previous session continues
+// in that thread. Otherwise a new thread starts; if its branch already exists,
+// the thread that works on that branch continues, and without one the new
+// thread gets a branch named by T3 Code.
 func (c *CLI) Dispatch(ctx context.Context, req Request) (Session, error) {
-	ctx, cancel := context.WithTimeout(ctx, c.Timeout)
-	defer cancel()
-	out, err := c.run(ctx, req.Prompt, c.Command, c.StartArgs(req)...)
+	canResume := strings.TrimSpace(req.ResumePrompt) != ""
+	if canResume && req.Previous != "" {
+		sess, err := c.resume(ctx, req.Previous, req)
+		if !errors.Is(err, errThreadGone) {
+			return sess, err
+		}
+	}
+	sess, err := c.start(ctx, req)
+	if err == nil || req.Branch == "" || c.Worktree == "" || !isBranchExists(err) {
+		return sess, err
+	}
+	if canResume {
+		if id := c.findThread(ctx, req); id != "" {
+			sess, err := c.resume(ctx, id, req)
+			if err == nil {
+				sess.Note = fmt.Sprintf("branch %q already exists, continued the thread that works on it", req.Branch)
+			}
+			if !errors.Is(err, errThreadGone) {
+				return sess, err
+			}
+		}
+	}
+	retry := req
+	retry.Branch = ""
+	sess, err = c.start(ctx, retry)
+	if err == nil {
+		sess.Note = fmt.Sprintf("branch %q already exists and no thread works on it, T3 Code named the new branch", req.Branch)
+	}
+	return sess, err
+}
+
+func (c *CLI) start(ctx context.Context, req Request) (Session, error) {
+	out, err := c.t3(ctx, req.Prompt, c.StartArgs(req)...)
 	if err != nil {
 		return Session{}, classifyCLIError(fmt.Errorf("%s thread start: %w", c.Command, err))
 	}
@@ -112,6 +145,80 @@ func (c *CLI) Dispatch(ctx context.Context, req Request) (Session, error) {
 		return Session{}, fmt.Errorf("%s thread start: unexpected output: %s", c.Command, truncate(string(out), 300))
 	}
 	return Session{ID: res.ThreadID, Trackable: true}, nil
+}
+
+// errThreadGone means a thread was deleted or archived and cannot continue.
+var errThreadGone = errors.New("thread no longer available")
+
+// resume sends the resume prompt to an existing thread. A busy thread gets
+// it as its next turn.
+func (c *CLI) resume(ctx context.Context, id string, req Request) (Session, error) {
+	th, err := c.show(ctx, id)
+	if err != nil {
+		return Session{}, err
+	}
+	if th.Archived {
+		return Session{}, errThreadGone
+	}
+	args := []string{"thread", "send", "--json"}
+	if c.BaseDir != "" {
+		args = append(args, "--base-dir", c.BaseDir)
+	}
+	args = append(args, id, "-")
+	if _, err := c.t3(ctx, req.ResumePrompt, args...); err != nil {
+		if isThreadGone(err, id) {
+			return Session{}, errThreadGone
+		}
+		return Session{}, fmt.Errorf("%s thread send: %w", c.Command, err)
+	}
+	return Session{ID: id, Trackable: true, Resumed: true}, nil
+}
+
+// findThread returns the newest thread of the project that has the request's
+// title and works on its branch, or "".
+func (c *CLI) findThread(ctx context.Context, req Request) string {
+	if req.Title == "" {
+		return ""
+	}
+	args := []string{"thread", "list", "--json"}
+	if c.BaseDir != "" {
+		args = append(args, "--base-dir", c.BaseDir)
+	}
+	args = append(args, "--project", c.Project)
+	out, err := c.t3(ctx, "", args...)
+	if err != nil {
+		return ""
+	}
+	var threads []struct {
+		ThreadID string `json:"threadId"`
+		Title    string `json:"title"`
+	}
+	if json.Unmarshal(lastJSON(out), &threads) != nil {
+		return ""
+	}
+	for _, t := range threads {
+		if t.Title != req.Title {
+			continue
+		}
+		if th, err := c.show(ctx, t.ThreadID); err == nil && !th.Archived && th.Branch == req.Branch {
+			return t.ThreadID
+		}
+	}
+	return ""
+}
+
+// isBranchExists reports whether `t3 thread start` refused the branch name
+// because the branch exists, typically from an earlier session of the issue.
+func isBranchExists(err error) bool {
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "branch") && strings.Contains(msg, "already exists")
+}
+
+// isThreadGone reports whether t3 does not know the thread (any more).
+func isThreadGone(err error, id string) bool {
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, strings.ToLower("thread "+id+" ")) &&
+		(strings.Contains(msg, "no longer available") || strings.Contains(msg, "was not found"))
 }
 
 // classifyCLIError marks failures of `t3 thread start` that no retry can fix.
@@ -135,30 +242,50 @@ var activeStatuses = map[string]bool{
 	"running": true, "waiting": true,
 }
 
-// SessionState implements Tracker.
-func (c *CLI) SessionState(ctx context.Context, id string) (SessionState, error) {
-	ctx, cancel := context.WithTimeout(ctx, c.Timeout)
-	defer cancel()
+// thread is the part of `t3 thread show --json` t3aw uses.
+type thread struct {
+	Status              string `json:"status"`
+	PendingRequestCount int    `json:"pendingRequestCount"`
+	Archived            bool   `json:"archived"`
+	Branch              string `json:"branch"`
+}
+
+func (c *CLI) show(ctx context.Context, id string) (thread, error) {
 	args := []string{"thread", "show", "--json", "--messages", "1"}
 	if c.BaseDir != "" {
 		args = append(args, "--base-dir", c.BaseDir)
 	}
 	args = append(args, id)
-	out, err := c.run(ctx, "", c.Command, args...)
+	out, err := c.t3(ctx, "", args...)
 	if err != nil {
-		return SessionState{}, fmt.Errorf("%s thread show: %w", c.Command, err)
+		if isThreadGone(err, id) {
+			return thread{}, fmt.Errorf("%s thread show: %w: %w", c.Command, errThreadGone, err)
+		}
+		return thread{}, fmt.Errorf("%s thread show: %w", c.Command, err)
 	}
 	var res struct {
-		Thread struct {
-			Status              string `json:"status"`
-			PendingRequestCount int    `json:"pendingRequestCount"`
-		} `json:"thread"`
+		Thread thread `json:"thread"`
 	}
 	if err := json.Unmarshal(lastJSON(out), &res); err != nil || res.Thread.Status == "" {
-		return SessionState{}, fmt.Errorf("%s thread show: unexpected output: %s", c.Command, truncate(string(out), 300))
+		return thread{}, fmt.Errorf("%s thread show: unexpected output: %s", c.Command, truncate(string(out), 300))
 	}
-	st := res.Thread.Status
-	return SessionState{Status: st, Active: activeStatuses[st] || res.Thread.PendingRequestCount > 0}, nil
+	return res.Thread, nil
+}
+
+// SessionState implements Tracker.
+func (c *CLI) SessionState(ctx context.Context, id string) (SessionState, error) {
+	th, err := c.show(ctx, id)
+	if err != nil {
+		return SessionState{}, err
+	}
+	return SessionState{Status: th.Status, Active: activeStatuses[th.Status] || th.PendingRequestCount > 0}, nil
+}
+
+// t3 runs the t3 CLI with the configured timeout.
+func (c *CLI) t3(ctx context.Context, stdin string, args ...string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(ctx, c.Timeout)
+	defer cancel()
+	return c.run(ctx, stdin, c.Command, args...)
 }
 
 func runCommand(ctx context.Context, stdin string, name string, args ...string) ([]byte, error) {

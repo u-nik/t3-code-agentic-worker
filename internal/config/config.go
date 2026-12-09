@@ -54,6 +54,7 @@ type Config struct {
 	StateFile    string            `yaml:"state_file"`
 	Dispatcher   Dispatcher        `yaml:"dispatcher"`
 	Prompt       string            `yaml:"prompt"`
+	ResumePrompt string            `yaml:"resume_prompt"`
 
 	// Path is the absolute path of the loaded agentic-worker.yaml.
 	Path string `yaml:"-"`
@@ -260,6 +261,9 @@ func (c *Config) ApplyDefaults() {
 	}
 	if strings.TrimSpace(c.Prompt) == "" {
 		c.Prompt = DefaultPrompt
+	}
+	if strings.TrimSpace(c.ResumePrompt) == "" {
+		c.ResumePrompt = DefaultResumePrompt
 	}
 }
 

@@ -4,12 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -256,5 +258,167 @@ func TestWebhookConfigErrors(t *testing.T) {
 		if err == nil || IsConfigError(err) != isConfig {
 			t.Errorf("HTTP %d: err = %v, config = %v", status, err, IsConfigError(err))
 		}
+	}
+}
+
+// scriptedT3 answers t3 subcommands (start, send, show <id>, list) from a map
+// and records every call.
+type scriptedT3 struct {
+	calls   []call
+	results map[string]struct {
+		out string
+		err error
+	}
+}
+
+func (s *scriptedT3) on(key, out string, err error) {
+	if s.results == nil {
+		s.results = map[string]struct {
+			out string
+			err error
+		}{}
+	}
+	s.results[key] = struct {
+		out string
+		err error
+	}{out, err}
+}
+
+func (s *scriptedT3) run(_ context.Context, stdin, name string, args ...string) ([]byte, error) {
+	s.calls = append(s.calls, call{stdin, name, args})
+	key := args[1]
+	switch key {
+	case "show":
+		key += " " + args[len(args)-1]
+	case "send":
+		key += " " + args[len(args)-2] // the id comes before "-"
+	case "start":
+		if !slices.Contains(args, "--branch") {
+			key = "start-generated"
+		}
+	}
+	r, ok := s.results[key]
+	if !ok {
+		return nil, fmt.Errorf("unexpected call %v", args)
+	}
+	return []byte(r.out), r.err
+}
+
+func (s *scriptedT3) subcommands() []string {
+	var out []string
+	for _, c := range s.calls {
+		out = append(out, c.args[1])
+	}
+	return out
+}
+
+func resumeRequest(previous string) Request {
+	req := request()
+	req.ResumePrompt = "continue"
+	req.Previous = previous
+	return req
+}
+
+func newScriptedCLI(s *scriptedT3) *CLI {
+	c := NewCLI(CLI{Command: "t3", Project: "/repo", Worktree: "origin/main", Timeout: time.Second})
+	c.run = s.run
+	return c
+}
+
+const branchExists = `exit status 1: Branch "feature/1-thing" already exists in project "repo". No thread was created. Pass a branch name that does not exist yet, or omit branch to get a generated name.`
+
+func TestCLIResumesPreviousThread(t *testing.T) {
+	s := &scriptedT3{}
+	s.on("show th-old", `{"thread":{"status":"completed","archived":false,"branch":"feature/1-thing"}}`, nil)
+	s.on("send th-old", `{"delivery":"sent","runId":"r-2"}`, nil)
+	sess, err := newScriptedCLI(s).Dispatch(context.Background(), resumeRequest("th-old"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sess.ID != "th-old" || !sess.Resumed || !sess.Trackable {
+		t.Errorf("session = %+v", sess)
+	}
+	if got := s.subcommands(); !reflect.DeepEqual(got, []string{"show", "send"}) {
+		t.Fatalf("calls = %v", got)
+	}
+	if send := s.calls[1]; send.stdin != "continue" || !reflect.DeepEqual(send.args, []string{"thread", "send", "--json", "th-old", "-"}) {
+		t.Errorf("send = %+v", send)
+	}
+}
+
+func TestCLIStartsNewThreadWhenPreviousIsGone(t *testing.T) {
+	for name, show := range map[string]struct {
+		out string
+		err error
+	}{
+		"deleted":  {"", errors.New("exit status 1: Thread th-old is no longer available. Thread ids belong to one environment")},
+		"archived": {`{"thread":{"status":"completed","archived":true}}`, nil},
+	} {
+		s := &scriptedT3{}
+		s.on("show th-old", show.out, show.err)
+		s.on("start", `{"threadId":"th-new"}`, nil)
+		sess, err := newScriptedCLI(s).Dispatch(context.Background(), resumeRequest("th-old"))
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if sess.ID != "th-new" || sess.Resumed {
+			t.Errorf("%s: session = %+v", name, sess)
+		}
+		if s.calls[len(s.calls)-1].stdin != "do it" {
+			t.Errorf("%s: a new thread must get the full prompt", name)
+		}
+	}
+}
+
+func TestCLIResumeFailureIsReturned(t *testing.T) {
+	s := &scriptedT3{}
+	s.on("show th-old", "", errors.New("exit status 1: could not reach the T3 Code server"))
+	_, err := newScriptedCLI(s).Dispatch(context.Background(), resumeRequest("th-old"))
+	if err == nil || !strings.Contains(err.Error(), "could not reach") {
+		t.Fatalf("got %v", err)
+	}
+	if got := s.subcommands(); !reflect.DeepEqual(got, []string{"show"}) {
+		t.Errorf("must not start a second thread while the first may still exist, calls = %v", got)
+	}
+}
+
+func TestCLIBranchExistsContinuesThreadOnBranch(t *testing.T) {
+	s := &scriptedT3{}
+	s.on("start", "", errors.New(branchExists))
+	s.on("list", `[{"threadId":"th-other","title":"Something else"},{"threadId":"th-arch","title":"#1 Thing"},{"threadId":"th-1","title":"#1 Thing"}]`, nil)
+	s.on("show th-arch", `{"thread":{"status":"completed","archived":true,"branch":"feature/1-thing"}}`, nil)
+	s.on("show th-1", `{"thread":{"status":"completed","archived":false,"branch":"feature/1-thing"}}`, nil)
+	s.on("send th-1", `{"delivery":"sent"}`, nil)
+	sess, err := newScriptedCLI(s).Dispatch(context.Background(), resumeRequest(""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sess.ID != "th-1" || !sess.Resumed || !strings.Contains(sess.Note, "already exists") {
+		t.Errorf("session = %+v", sess)
+	}
+	want := []string{"start", "list", "show", "show", "show", "send"}
+	if got := s.subcommands(); !reflect.DeepEqual(got, want) {
+		t.Errorf("calls = %v, want %v", got, want)
+	}
+	if list := s.calls[1].args; !reflect.DeepEqual(list, []string{"thread", "list", "--json", "--project", "/repo"}) {
+		t.Errorf("list args = %v", list)
+	}
+}
+
+func TestCLIBranchExistsWithoutThreadStartsOnGeneratedBranch(t *testing.T) {
+	s := &scriptedT3{}
+	s.on("start", "", errors.New(branchExists))
+	s.on("list", `[]`, nil)
+	s.on("start-generated", `{"threadId":"th-new"}`, nil)
+	sess, err := newScriptedCLI(s).Dispatch(context.Background(), resumeRequest(""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sess.ID != "th-new" || sess.Resumed || !strings.Contains(sess.Note, "T3 Code named the new branch") {
+		t.Errorf("session = %+v", sess)
+	}
+	retry := s.calls[len(s.calls)-1]
+	if slices.Contains(retry.args, "--branch") || !slices.Contains(retry.args, "--worktree") || retry.stdin != "do it" {
+		t.Errorf("retry = %+v", retry)
 	}
 }

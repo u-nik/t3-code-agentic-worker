@@ -103,6 +103,9 @@ func (w *Worker) Init() error {
 	if _, err := prompt.Render("prompt", w.Config.Prompt, sample); err != nil {
 		return err
 	}
+	if _, err := prompt.Render("resume_prompt", w.Config.ResumePrompt, sample); err != nil {
+		return err
+	}
 	if _, err := w.renderTitle(sample); err != nil {
 		return err
 	}
@@ -158,6 +161,7 @@ func (w *Worker) Tick(ctx context.Context) (TickResult, error) {
 	}
 
 	res.Released = w.reconcile(ctx, byID)
+	w.forgetFinished(byID)
 
 	ready := w.Candidates(items)
 	res.Ready = len(ready)
@@ -287,7 +291,7 @@ func (w *Worker) reconcile(ctx context.Context, byID map[string]github.Item) []s
 		if reason == "" {
 			continue
 		}
-		if err := w.State.Delete(c.ItemID); err != nil {
+		if err := w.State.Release(c.ItemID); err != nil {
 			w.Log.Error("could not update state file", "err", err)
 			continue
 		}
@@ -295,6 +299,18 @@ func (w *Worker) reconcile(ctx context.Context, byID map[string]github.Item) []s
 		w.Log.Info("session finished, slot released", "issue", c.IssueRef, "reason", reason)
 	}
 	return released
+}
+
+// forgetFinished drops the previous sessions of issues that cannot come back
+// to ready: closed, archived or removed from the project.
+func (w *Worker) forgetFinished(byID map[string]github.Item) {
+	err := w.State.Prune(func(itemID string) bool {
+		it, ok := byID[itemID]
+		return ok && !it.Archived && it.Issue != nil && strings.EqualFold(it.Issue.State, "OPEN")
+	})
+	if err != nil {
+		w.Log.Error("could not update state file", "err", err)
+	}
 }
 
 func (w *Worker) markFailed(ctx context.Context, c *state.Claim) {
@@ -320,6 +336,10 @@ func (w *Worker) Request(ctx context.Context, it github.Item) (dispatch.Request,
 	if err != nil {
 		return dispatch.Request{}, err
 	}
+	resume, err := prompt.Render("resume_prompt", w.Config.ResumePrompt, data)
+	if err != nil {
+		return dispatch.Request{}, err
+	}
 	title, err := w.renderTitle(data)
 	if err != nil {
 		return dispatch.Request{}, err
@@ -329,11 +349,12 @@ func (w *Worker) Request(ctx context.Context, it github.Item) (dispatch.Request,
 		return dispatch.Request{}, err
 	}
 	return dispatch.Request{
-		DispatchID: fmt.Sprintf("%s:%d", it.ID, w.Now().Unix()),
-		Data:       data,
-		Prompt:     text,
-		Title:      title,
-		Branch:     branch,
+		DispatchID:   fmt.Sprintf("%s:%d", it.ID, w.Now().Unix()),
+		Data:         data,
+		Prompt:       text,
+		Title:        title,
+		Branch:       branch,
+		ResumePrompt: resume,
 	}, nil
 }
 
@@ -350,12 +371,16 @@ func (w *Worker) renderBranch(data prompt.Data) (string, error) {
 	return strings.TrimSpace(b), err
 }
 
-// start claims an item (status -> in_progress), then dispatches a session.
-// If dispatching fails, the status is reverted to ready.
+// start claims an item (status -> in_progress), then dispatches a session:
+// a new one, or the issue's previous session continues. If dispatching fails,
+// the status is reverted to ready.
 func (w *Worker) start(ctx context.Context, it github.Item) error {
 	req, err := w.Request(ctx, it)
 	if err != nil {
 		return err
+	}
+	if prev, ok := w.State.Previous(it.ID); ok && prev.Trackable && prev.Dispatcher == w.Dispatcher.Name() {
+		req.Previous = prev.SessionID
 	}
 	// Finish claim + dispatch + revert even if shutdown starts meanwhile.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
@@ -393,7 +418,11 @@ func (w *Worker) start(ctx context.Context, it github.Item) error {
 	if sess.Note != "" {
 		attrs = append(attrs, "note", sess.Note)
 	}
-	w.Log.Info("session started", attrs...)
+	msg := "session started"
+	if sess.Resumed {
+		msg = "session resumed"
+	}
+	w.Log.Info(msg, attrs...)
 	return nil
 }
 

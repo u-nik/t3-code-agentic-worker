@@ -42,8 +42,8 @@ func TestLoadDefaults(t *testing.T) {
 	if cfg.Dispatcher.Type != DispatcherWebhook || cfg.Dispatcher.Webhook.URLEnv != "T3AW_WEBHOOK_URL" {
 		t.Errorf("dispatcher defaults: %+v", cfg.Dispatcher)
 	}
-	if cfg.Prompt != DefaultPrompt {
-		t.Error("expected default prompt")
+	if cfg.Prompt != DefaultPrompt || cfg.ResumePrompt != DefaultResumePrompt {
+		t.Error("expected default prompts")
 	}
 	if cfg.CLIProject() != dir {
 		t.Errorf("cli project = %s, want %s", cfg.CLIProject(), dir)
@@ -147,6 +147,9 @@ func TestExampleIsValid(t *testing.T) {
 	}
 	if strings.TrimSpace(cfg.Prompt) != strings.TrimSpace(DefaultPrompt) {
 		t.Error("example prompt differs from the default prompt")
+	}
+	if strings.TrimSpace(cfg.ResumePrompt) != strings.TrimSpace(DefaultResumePrompt) {
+		t.Error("example resume_prompt differs from the default resume prompt")
 	}
 	if cfg.Concurrency != 2 || cfg.Statuses[RoleFailed] != "Blocked" {
 		t.Errorf("unexpected example values: %d %v", cfg.Concurrency, cfg.Statuses)
