@@ -1,0 +1,65 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="420" viewBox="0 0 960 420" role="img" aria-label="Status lifecycle: t3aw moves Ready to In Progress; the agent moves it to Needs Info, In Review or Blocked; you move it back to Ready, where the same thread continues." font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, &#x27;Liberation Mono&#x27;, monospace">
+<title>Status lifecycle: t3aw moves Ready to In Progress; the agent moves it to Needs Info, In Review or Blocked; you move it back to Ready, where the same thread continues.</title>
+<defs>
+<pattern id="dots" width="16" height="16" patternUnits="userSpaceOnUse"><rect x="7" y="7" width="2" height="2" fill="#232842"/></pattern>
+</defs>
+<path d="M12,0H948V6H954V12H960V408H954V414H948V420H12V414H6V408H0V12H6V6H12Z" fill="#141726"/>
+<path d="M12,0H948V6H954V12H960V408H954V414H948V420H12V414H6V408H0V12H6V6H12Z" fill="url(#dots)"/>
+<text x="32" y="38" font-size="12" fill="#a3abc2" font-weight="700" letter-spacing="2">STATUS LIFECYCLE</text>
+<path d="M288,148H468V152H472V156H476V256H472V260H468V264H288V260H284V256H280V156H284V152H288Z" fill="none" stroke="#ffb52e" stroke-width="1.5" stroke-dasharray="4 4"/>
+<text x="294" y="172" font-size="12" fill="#ffb52e">holds a slot</text>
+<path d="M52,188H166V192H170V196H174V236H170V240H166V244H52V240H48V236H44V196H48V192H52Z" fill="#0b0d16"/>
+<path d="M48,184H162V188H166V192H170V232H166V236H162V240H48V236H44V232H40V192H44V188H48Z" fill="#1c2135" stroke="#7aa7ff" stroke-width="2"/>
+<rect x="54" y="199" width="10" height="10" fill="#7aa7ff"/>
+<text x="72" y="209" font-size="15" fill="#eef1f7" font-weight="700">Ready</text>
+<text x="72" y="228" font-size="13" fill="#a3abc2">ready</text>
+<path d="M308,188H456V192H460V196H464V236H460V240H456V244H308V240H304V236H300V196H304V192H308Z" fill="#0b0d16"/>
+<path d="M304,184H452V188H456V192H460V232H456V236H452V240H304V236H300V232H296V192H300V188H304Z" fill="#1c2135" stroke="#ffb52e" stroke-width="2"/>
+<rect x="310" y="199" width="10" height="10" fill="#ffb52e"/>
+<text x="328" y="209" font-size="15" fill="#eef1f7" font-weight="700">In Progress</text>
+<text x="328" y="228" font-size="13" fill="#a3abc2">in_progress</text>
+<path d="M712,92H856V96H860V100H864V140H860V144H856V148H712V144H708V140H704V100H708V96H712Z" fill="#0b0d16"/>
+<path d="M708,88H852V92H856V96H860V136H856V140H852V144H708V140H704V136H700V96H704V92H708Z" fill="#1c2135" stroke="#c9a8ff" stroke-width="2"/>
+<rect x="714" y="103" width="10" height="10" fill="#c9a8ff"/>
+<text x="732" y="113" font-size="15" fill="#eef1f7" font-weight="700">Needs Info</text>
+<text x="732" y="132" font-size="13" fill="#a3abc2">question</text>
+<path d="M712,188H856V192H860V196H864V236H860V240H856V244H712V240H708V236H704V196H708V192H712Z" fill="#0b0d16"/>
+<path d="M708,184H852V188H856V192H860V232H856V236H852V240H708V236H704V232H700V192H704V188H708Z" fill="#1c2135" stroke="#8fe388" stroke-width="2"/>
+<rect x="714" y="199" width="10" height="10" fill="#8fe388"/>
+<text x="732" y="209" font-size="15" fill="#eef1f7" font-weight="700">In Review</text>
+<text x="732" y="228" font-size="13" fill="#a3abc2">review</text>
+<path d="M712,284H856V288H860V292H864V332H860V336H856V340H712V336H708V332H704V292H708V288H712Z" fill="#0b0d16"/>
+<path d="M708,280H852V284H856V288H860V328H856V332H852V336H708V332H704V328H700V288H704V284H708Z" fill="#1c2135" stroke="#ff7a8a" stroke-width="2"/>
+<rect x="714" y="295" width="10" height="10" fill="#ff7a8a"/>
+<text x="732" y="305" font-size="15" fill="#eef1f7" font-weight="700">Blocked</text>
+<text x="732" y="324" font-size="13" fill="#a3abc2">failed</text>
+<polyline points="170,212 296,212" fill="none" stroke="#ffb52e" stroke-width="2"/>
+<path d="M296,211H292V209H288V207H284V217H288V215H292V213H296Z" fill="#ffb52e"/>
+<text x="225" y="203" font-size="13" fill="#ffb52e" text-anchor="middle">claims</text>
+<polyline points="460,200 520,200 520,116 700,116" fill="none" stroke="#7ef3ff" stroke-width="2"/>
+<path d="M700,115H696V113H692V111H688V121H692V119H696V117H700Z" fill="#7ef3ff"/>
+<text x="536" y="107" font-size="13" fill="#7ef3ff">asks in the issue</text>
+<polyline points="460,212 700,212" fill="none" stroke="#7ef3ff" stroke-width="2"/>
+<path d="M700,211H696V209H692V207H688V217H692V215H696V213H700Z" fill="#7ef3ff"/>
+<text x="536" y="203" font-size="13" fill="#7ef3ff">opens a draft PR</text>
+<polyline points="460,224 520,224 520,308 700,308" fill="none" stroke="#7ef3ff" stroke-width="2"/>
+<path d="M700,307H696V305H692V303H688V313H692V311H696V309H700Z" fill="#7ef3ff"/>
+<text x="536" y="299" font-size="13" fill="#7ef3ff">is blocked</text>
+<text x="536" y="328" font-size="13" fill="#ffb52e">or session ended</text>
+<polyline points="860,116 892,116" fill="none" stroke="#eef1f7" stroke-width="2"/>
+<polyline points="860,212 892,212" fill="none" stroke="#eef1f7" stroke-width="2"/>
+<polyline points="860,308 892,308" fill="none" stroke="#eef1f7" stroke-width="2"/>
+<polyline points="892,308 892,62 105,62 105,184" fill="none" stroke="#eef1f7" stroke-width="2"/>
+<path d="M105,183H101V181H97V179H93V189H97V187H101V185H105Z" fill="#eef1f7" transform="rotate(90 105 184)"/>
+<text x="498" y="54" font-size="13" fill="#eef1f7" text-anchor="middle">you answer, review or unblock → back to Ready</text>
+<text x="498" y="82" font-size="13" fill="#a3abc2" text-anchor="middle">cli: the same T3 thread continues</text>
+<polyline points="360,240 360,320 90,320 90,240" fill="none" stroke="#ffb52e" stroke-width="2" stroke-dasharray="6 5"/>
+<path d="M90,239H86V237H82V235H78V245H82V243H86V241H90Z" fill="#ffb52e" transform="rotate(270 90 240)"/>
+<text x="225" y="340" font-size="13" fill="#ffb52e" text-anchor="middle">start failed → reverted</text>
+<rect x="40" y="386" width="24" height="2" fill="#ffb52e"/>
+<text x="72" y="392" font-size="13" fill="#a3abc2">t3aw</text>
+<rect x="160" y="386" width="24" height="2" fill="#7ef3ff"/>
+<text x="192" y="392" font-size="13" fill="#a3abc2">agent</text>
+<rect x="280" y="386" width="24" height="2" fill="#eef1f7"/>
+<text x="312" y="392" font-size="13" fill="#a3abc2">you</text>
+</svg>

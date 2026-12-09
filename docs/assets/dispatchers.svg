@@ -1,0 +1,58 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="432" viewBox="0 0 960 432" role="img" aria-label="Webhook: t3aw posts the issue to a T3 Code scheduled task that holds the prompt and starts a new thread each time. CLI: t3aw starts the thread with t3, watches it and continues it when the issue is ready again." font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, &#x27;Liberation Mono&#x27;, monospace">
+<title>Webhook: t3aw posts the issue to a T3 Code scheduled task that holds the prompt and starts a new thread each time. CLI: t3aw starts the thread with t3, watches it and continues it when the issue is ready again.</title>
+<defs>
+<pattern id="dots" width="16" height="16" patternUnits="userSpaceOnUse"><rect x="7" y="7" width="2" height="2" fill="#232842"/></pattern>
+</defs>
+<path d="M12,0H948V6H954V12H960V420H954V426H948V432H12V426H6V420H0V12H6V6H12Z" fill="#141726"/>
+<path d="M12,0H948V6H954V12H960V420H954V426H948V432H12V426H6V420H0V12H6V6H12Z" fill="url(#dots)"/>
+<text x="32" y="38" font-size="12" fill="#a3abc2" font-weight="700" letter-spacing="2">DISPATCHERS</text>
+<text x="32" y="76" font-size="16" fill="#ffb52e" font-weight="700">webhook</text>
+<text x="111" y="76" font-size="13" fill="#a3abc2">(default)</text>
+<path d="M44,100H164V104H168V108H172V168H168V172H164V176H44V172H40V168H36V108H40V104H44Z" fill="#0b0d16"/>
+<path d="M40,96H160V100H164V104H168V164H164V168H160V172H40V168H36V164H32V104H36V100H40Z" fill="#1c2135" stroke="#ffb52e" stroke-width="2"/>
+<text x="48" y="128" font-size="16" fill="#eef1f7" font-weight="700">t3aw</text>
+<path d="M380,100H596V104H600V108H604V168H600V172H596V176H380V172H376V168H372V108H376V104H380Z" fill="#0b0d16"/>
+<path d="M376,96H592V100H596V104H600V164H596V168H592V172H376V168H372V164H368V104H372V100H376Z" fill="#1c2135" stroke="#7ef3ff" stroke-width="2"/>
+<path d="M756,100H924V104H928V108H932V168H928V172H924V176H756V172H752V168H748V108H752V104H756Z" fill="#0b0d16"/>
+<path d="M752,96H920V100H924V104H928V164H924V168H920V172H752V168H748V164H744V104H748V100H752Z" fill="#1c2135" stroke="#7ef3ff" stroke-width="2"/>
+<polyline points="168,134 368,134" fill="none" stroke="#ffb52e" stroke-width="2"/>
+<path d="M368,133H364V131H360V129H356V139H360V137H364V135H368Z" fill="#ffb52e"/>
+<polyline points="600,134 744,134" fill="none" stroke="#7ef3ff" stroke-width="2"/>
+<path d="M744,133H740V131H736V129H732V139H736V137H740V135H744Z" fill="#7ef3ff"/>
+<text x="32" y="260" font-size="16" fill="#ffb52e" font-weight="700">cli</text>
+<text x="72" y="260" font-size="13" fill="#a3abc2">(same machine)</text>
+<path d="M44,284H164V288H168V292H172V352H168V356H164V360H44V356H40V352H36V292H40V288H44Z" fill="#0b0d16"/>
+<path d="M40,280H160V284H164V288H168V348H164V352H160V356H40V352H36V348H32V288H36V284H40Z" fill="#1c2135" stroke="#ffb52e" stroke-width="2"/>
+<text x="48" y="312" font-size="16" fill="#eef1f7" font-weight="700">t3aw</text>
+<path d="M380,284H596V288H600V292H604V352H600V356H596V360H380V356H376V352H372V292H376V288H380Z" fill="#0b0d16"/>
+<path d="M376,280H592V284H596V288H600V348H596V352H592V356H376V352H372V348H368V288H372V284H376Z" fill="#1c2135" stroke="#7ef3ff" stroke-width="2"/>
+<path d="M756,284H924V288H928V292H932V352H928V356H924V360H756V356H752V352H748V292H752V288H756Z" fill="#0b0d16"/>
+<path d="M752,280H920V284H924V288H928V348H924V352H920V356H752V352H748V348H744V288H748V284H752Z" fill="#1c2135" stroke="#7ef3ff" stroke-width="2"/>
+<polyline points="168,318 368,318" fill="none" stroke="#ffb52e" stroke-width="2"/>
+<path d="M368,317H364V315H360V313H356V323H360V321H364V319H368Z" fill="#ffb52e"/>
+<polyline points="600,318 744,318" fill="none" stroke="#7ef3ff" stroke-width="2"/>
+<path d="M744,317H740V315H736V313H732V323H736V321H740V319H744Z" fill="#7ef3ff"/>
+<text x="48" y="150" font-size="13" fill="#a3abc2">JSON body</text>
+<text x="268" y="124" font-size="13" fill="#ffb52e" text-anchor="middle">POST /api/hooks/…</text>
+<text x="268" y="156" font-size="12" fill="#a3abc2" text-anchor="middle">issue = untrusted data</text>
+<text x="384" y="124" font-size="16" fill="#eef1f7" font-weight="700">scheduled task</text>
+<text x="384" y="146" font-size="13" fill="#a3abc2">the prompt lives here</text>
+<text x="384" y="164" font-size="12" fill="#a3abc2">t3aw prompt --t3-task</text>
+<text x="672" y="124" font-size="13" fill="#7ef3ff" text-anchor="middle">starts</text>
+<text x="760" y="128" font-size="16" fill="#eef1f7" font-weight="700">new thread</text>
+<text x="760" y="150" font-size="13" fill="#a3abc2">every dispatch</text>
+<text x="32" y="202" font-size="13" fill="#a3abc2">t3aw does not see the thread: the slot is freed when the status changes.</text>
+<line x1="32" y1="224" x2="928" y2="224" stroke="#3d4566" stroke-width="1" stroke-dasharray="4 4"/>
+<text x="48" y="334" font-size="13" fill="#a3abc2">runs t3</text>
+<text x="268" y="308" font-size="13" fill="#ffb52e" text-anchor="middle">thread start</text>
+<text x="268" y="340" font-size="12" fill="#a3abc2" text-anchor="middle">thread send (resume)</text>
+<text x="384" y="308" font-size="16" fill="#eef1f7" font-weight="700">t3 CLI</text>
+<text x="384" y="330" font-size="13" fill="#a3abc2">prompt on stdin</text>
+<text x="384" y="348" font-size="12" fill="#a3abc2">= trusted message</text>
+<text x="672" y="308" font-size="13" fill="#7ef3ff" text-anchor="middle">starts / sends</text>
+<text x="760" y="312" font-size="16" fill="#eef1f7" font-weight="700">T3 thread</text>
+<text x="760" y="334" font-size="13" fill="#a3abc2">one per issue</text>
+<polyline points="836,356 836,404 100,404 100,356" fill="none" stroke="#eef1f7" stroke-width="2"/>
+<path d="M100,355H96V353H92V351H88V361H92V359H96V357H100Z" fill="#eef1f7" transform="rotate(270 100 356)"/>
+<text x="468" y="396" font-size="12" fill="#eef1f7" text-anchor="middle">thread show: ended, still In Progress? → failed, slot freed</text>
+</svg>
