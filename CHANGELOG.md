@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.0](https://github.com/u-nik/t3-code-agentic-worker/compare/v0.1.0...v0.2.0) (2026-12-09)
+
+
+### Features
+
+* publish a Homebrew cask to u-nik/homebrew-tap ([b388608](https://github.com/u-nik/t3-code-agentic-worker/commit/b388608412092f1aa486aef3fe5d863abc2d1d00))
+
 ## 0.1.0 (2026-12-09)
 
 
