@@ -12,13 +12,17 @@ var defaultPrompt string
 var exampleHeader string
 
 // DefaultPrompt is used when the config does not define a prompt.
-var DefaultPrompt = defaultPrompt
+var DefaultPrompt = lf(defaultPrompt)
+
+// lf normalizes line endings, in case the embedded files were checked out
+// with CRLF (Git on Windows).
+func lf(s string) string { return strings.ReplaceAll(s, "\r\n", "\n") }
 
 // Example returns a commented example agentic-worker.yaml that includes the
 // default prompt.
 func Example() string {
 	var b strings.Builder
-	b.WriteString(exampleHeader)
+	b.WriteString(lf(exampleHeader))
 	b.WriteString("prompt: |\n")
 	for _, line := range strings.Split(strings.TrimRight(DefaultPrompt, "\n"), "\n") {
 		if line == "" {
