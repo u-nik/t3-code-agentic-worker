@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.3.0](https://github.com/u-nik/t3-code-agentic-worker/compare/v0.2.3...v0.3.0) (2026-12-09)
+
+
+### Features
+
+* sign and notarize the macOS binaries ([e2965dc](https://github.com/u-nik/t3-code-agentic-worker/commit/e2965dc04718b47381ef6390d2f66a95d968c064))
+
 ## [0.2.3](https://github.com/u-nik/t3-code-agentic-worker/compare/v0.2.2...v0.2.3) (2026-12-09)
 
 
