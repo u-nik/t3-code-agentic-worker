@@ -236,7 +236,8 @@ func classifyCLIError(err error) error {
 }
 
 // activeStatuses are thread states that still occupy a slot. "waiting"
-// means the agent waits for an answer in the thread.
+// means the agent waits for an answer in the thread, or for a background
+// task it awaits, such as T3 Code's watch of its pull request.
 var activeStatuses = map[string]bool{
 	"preparing": true, "queued": true, "pending": true, "starting": true,
 	"running": true, "waiting": true,

@@ -37,7 +37,9 @@ turns; --tracker limits the run to some of them.
 For every work item it starts, t3aw first sets the status to "in_progress" and
 then calls the dispatcher. A slot is freed when the item leaves "in_progress"
 (e.g. the agent moved it to "question" or "review"), when it is closed or done,
-or (cli dispatcher) when the T3 Code thread has ended.`,
+or (cli dispatcher) when the T3 Code thread has ended. With the cli dispatcher,
+an item that left "in_progress" keeps its slot while its thread still works,
+for example on the checks and AI reviews of its pull request.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)

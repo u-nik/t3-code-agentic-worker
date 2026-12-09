@@ -41,11 +41,11 @@ The status names come from your board; `t3aw` only knows them by their role (`re
 | --- | --- | --- |
 | `t3aw` | `ready` → `in_progress` | a slot is free; back to `ready` if the session could not be started |
 | agent | `in_progress` → `question` | it needs an answer; the questions are in an issue comment |
-| agent | `in_progress` → `review` | its draft pull request is open |
+| agent | `in_progress` → `review` | its draft pull request is open and its checks and automated reviews are dealt with |
 | agent, `t3aw` | `in_progress` → `failed` | the agent is blocked, or (`cli` dispatcher) its thread ended without a status change; only if a `failed` status is configured |
 | you | any of them → `ready` | you answered, reviewed or unblocked it; the work continues |
 
-An issue only takes up a slot while it is in `in_progress`.
+An issue takes up a slot while it is in `in_progress`. With the `cli` dispatcher, it keeps the slot after a status change for as long as its T3 thread still works.
 
 ## Install
 
@@ -213,7 +213,7 @@ concurrency: 3                    # shared by GitHub and Jira
 
 1. Every poll loads the work items of every tracker in board (priority) order. If a tracker cannot be polled (for example, Jira is down), it is skipped for that poll and the others go on.
 2. The work items `t3aw` started are tracked in a state file in your user state directory, one per `agentic-worker.yaml` (`t3aw status` shows the path). A slot is freed when the item
-   - leaves the `in_progress` status (for example, the agent moved it to `question` or `review`),
+   - leaves the `in_progress` status (for example, the agent moved it to `question` or `review`). With the `cli` dispatcher, the slot is only freed once the item's T3 thread is idle too: while T3 Code watches the agent's pull request for checks and AI reviews, or the agent addresses their comments, the thread still works and keeps its slot,
    - is closed (Jira: a status of the "done" category) or removed from the project (Jira: no longer in a configured status),
    - (cli dispatcher) its T3 thread has ended. If the agent ended without changing the status, the item is moved to `failed` (if configured),
    - has been running longer than `stale_after` (the item stays in `in_progress` for you to look at).
@@ -244,7 +244,7 @@ A dispatcher starts the session in T3 Code. The two differ in where the prompt l
 | The prompt lives in | the scheduled task (`t3aw prompt --t3-task`) | `agentic-worker.yaml`, sent on stdin |
 | Issue fields reach the agent as | untrusted webhook data | part of a normal user message |
 | T3 project, worktree, model | set in the scheduled task | `dispatcher.cli` |
-| A slot is freed when | the issue leaves `in_progress` | the issue leaves `in_progress` or the thread ends |
+| A slot is freed when | the issue leaves `in_progress` | the issue leaves `in_progress` and the thread is idle, or the thread ends |
 | Issue back in `ready` | new session | the same thread continues |
 | Runs on | any machine that reaches T3 Code | the same machine as T3 Code |
 
@@ -315,7 +315,7 @@ Set `provider` and `model` unless the T3 project has a default model; otherwise 
 
 ## Prompt
 
-The prompt is a [Go template](https://pkg.go.dev/text/template). Without a `prompt`, the tracker's built-in default is used (`t3aw init` writes it into the file so you can adapt it). It tells the agent how to set each status (GitHub: `gh project item-edit`, Jira: `acli jira workitem transition`), to ask questions in the issue or work item, and to finish with a draft pull request.
+The prompt is a [Go template](https://pkg.go.dev/text/template). Without a `prompt`, the tracker's built-in default is used (`t3aw init` writes it into the file so you can adapt it). It tells the agent how to set each status (GitHub: `gh project item-edit`, Jira: `acli jira workitem transition`), to ask questions in the issue or work item, and to finish with a draft pull request. Before it sets `review`, the agent waits for the pull request's checks and automated reviews (for example CodeRabbit), addresses their comments and stops watching the pull request, so that `review` means ready for a human. CodeRabbit skips draft pull requests unless `reviews.auto_review.drafts` is on; without an automated review, the agent goes on once the checks have finished.
 
 The built-in prompts use the `review` and `failed` roles as well as the three required ones. Configure both, or remove the instructions that use them from your own prompt: a role that the prompt uses but the config lacks stops `t3aw validate` and `t3aw run` with a missing-key error.
 
