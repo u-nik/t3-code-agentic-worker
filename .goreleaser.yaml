@@ -16,6 +16,13 @@ builds:
     mod_timestamp: "{{ .CommitTimestamp }}"
     goos: [darwin, linux, windows]
     goarch: [amd64, arm64]
+    # Sign and notarize the macOS binaries with codesign and notarytool before
+    # they are archived (see scripts/macos-sign.sh). The script does nothing
+    # unless MACOS_SIGN_IDENTITY is set, so snapshot builds stay unsigned.
+    hooks:
+      post:
+        - cmd: '{{ if eq .Os "darwin" }}./scripts/macos-sign.sh "{{ .Path }}"{{ end }}'
+          output: true
 
 archives:
   - id: t3aw
@@ -45,16 +52,6 @@ homebrew_casks:
     generate_completions_from_executable:
       shell_parameter_format: cobra
       shells: [bash, zsh, fish]
-    # The binaries are not notarized by Apple. Without this, macOS refuses to
-    # run the quarantined download. It must run before install (preflight):
-    # Homebrew runs `t3aw completion <shell>` while installing, and Gatekeeper
-    # kills the binary if it is still quarantined.
-    hooks:
-      pre:
-        install_steps: |
-          on_macos do
-            run "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "{{ .StagedPath }}/t3aw"]
-          end
     commit_msg_template: "t3aw {{ .Tag }}"
     skip_upload: auto
     repository:

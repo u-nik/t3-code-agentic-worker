@@ -26,7 +26,7 @@ brew install u-nik/tap/t3aw
 brew upgrade t3aw          # later, for new versions
 ```
 
-The binaries are not notarized by Apple, so the cask removes the macOS quarantine flag from `t3aw` after installing it.
+The macOS binaries are signed with a Developer ID and notarized by Apple, so Gatekeeper runs them without a warning, from Homebrew or from a downloaded archive. A notarization ticket cannot be stapled to a bare binary, so macOS fetches it online the first time `t3aw` runs.
 
 Or download an archive for your platform (macOS, Linux, Windows) from the [releases](https://github.com/u-nik/t3-code-agentic-worker/releases) and put `t3aw` on your `PATH`, or install it with Go:
 
@@ -239,6 +239,16 @@ goreleaser build --snapshot --clean
 ```
 
 Releases follow [semantic versioning](https://semver.org) and are automated with [release-please](https://github.com/googleapis/release-please): use [Conventional Commits](https://www.conventionalcommits.org) (`feat:`, `fix:`, `feat!:` …). release-please keeps a release pull request with the changelog open; merging it tags `vX.Y.Z`, and [GoReleaser](https://goreleaser.com) attaches the binaries for all platforms to the release and updates the Homebrew cask in [u-nik/homebrew-tap](https://github.com/u-nik/homebrew-tap) (via the deploy key in the `HOMEBREW_TAP_SSH_KEY` secret).
+
+The release job runs on macOS. [`scripts/macos-sign.sh`](scripts/macos-sign.sh) runs as a GoReleaser post-build hook for the darwin binaries: it signs them with `codesign` (hardened runtime, secure timestamp) and notarizes them with `notarytool`, before they are archived. It does nothing unless `MACOS_SIGN_IDENTITY` is set, so snapshot builds stay unsigned. Repository secrets:
+
+| Secret | Content |
+| --- | --- |
+| `MACOS_SIGN_P12` | base64 of a `.p12` with the "Developer ID Application" certificate, its private key and the Developer ID G2 intermediate |
+| `MACOS_SIGN_PASSWORD` | password of the `.p12` |
+| `MACOS_NOTARY_KEY` | base64 of an App Store Connect API key (`AuthKey_….p8`, role Developer) |
+| `MACOS_NOTARY_KEY_ID` | key ID of that API key |
+| `MACOS_NOTARY_ISSUER_ID` | issuer ID of the App Store Connect team |
 
 ## License
 
