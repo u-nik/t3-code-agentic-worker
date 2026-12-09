@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.3](https://github.com/u-nik/t3-code-agentic-worker/compare/v0.2.2...v0.2.3) (2026-12-09)
+
+
+### Bug Fixes
+
+* continue the issue's T3 thread when it comes back to ready ([ec5fd49](https://github.com/u-nik/t3-code-agentic-worker/commit/ec5fd49fbba21981adecc14faf5e0f30ebdfe46c))
+
 ## [0.2.2](https://github.com/u-nik/t3-code-agentic-worker/compare/v0.2.1...v0.2.2) (2026-12-09)
 
 
