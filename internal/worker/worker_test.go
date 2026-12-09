@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -35,10 +36,14 @@ func project() *github.Project {
 
 // fakeBoard is a GitHub project behind the real GitHub tracker plugin.
 type fakeBoard struct {
-	mu      sync.Mutex
-	items   []github.Item
-	sets    []string // itemID=status
-	failSet map[string]bool
+	mu       sync.Mutex
+	items    []github.Item
+	sets     []string // itemID=status
+	failSet  map[string]bool
+	labelOps []string // nodeID+label, nodeID-label
+	// rival is a label another worker adds whenever t3aw adds one, as if
+	// both pinned the issue at the same time.
+	rival string
 }
 
 func (b *fakeBoard) Items(context.Context, *github.Project) ([]github.Item, error) {
@@ -49,6 +54,7 @@ func (b *fakeBoard) Items(context.Context, *github.Project) ([]github.Item, erro
 		cp := it
 		if it.Issue != nil {
 			is := *it.Issue
+			is.Labels = slices.Clone(is.Labels)
 			cp.Issue = &is
 		}
 		out[i] = cp
@@ -75,6 +81,47 @@ func (b *fakeBoard) SetStatus(_ context.Context, _ *github.Project, itemID, opti
 		if b.items[i].ID == itemID {
 			b.items[i].Status = name
 		}
+	}
+	return nil
+}
+
+func (b *fakeBoard) issue(nodeID string) *github.Issue {
+	for _, it := range b.items {
+		if it.Issue != nil && it.Issue.NodeID == nodeID {
+			return it.Issue
+		}
+	}
+	return nil
+}
+
+func (b *fakeBoard) IssueLabels(_ context.Context, nodeID string) ([]string, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if is := b.issue(nodeID); is != nil {
+		return slices.Clone(is.Labels), nil
+	}
+	return nil, errors.New("issue not found")
+}
+
+func (b *fakeBoard) AddLabel(_ context.Context, is *github.Issue, name string) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.labelOps = append(b.labelOps, is.NodeID+"+"+name)
+	if it := b.issue(is.NodeID); it != nil {
+		it.Labels = append(it.Labels, name)
+		if b.rival != "" {
+			it.Labels = append(it.Labels, b.rival)
+		}
+	}
+	return nil
+}
+
+func (b *fakeBoard) RemoveLabel(_ context.Context, is *github.Issue, name string) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.labelOps = append(b.labelOps, is.NodeID+"-"+name)
+	if it := b.issue(is.NodeID); it != nil {
+		it.Labels = slices.DeleteFunc(it.Labels, func(l string) bool { return l == name })
 	}
 	return nil
 }
@@ -174,6 +221,7 @@ func newWorker(t *testing.T, cfgYAML string, board *fakeBoard, jf *jiratest.Fake
 	w := &Worker{
 		Config: cfg, State: st,
 		Log: slog.New(slog.NewTextHandler(io.Discard, nil)), Info: prompt.Worker{Name: "t3aw", Version: "test"},
+		ID: "w1",
 	}
 	for _, ts := range cfg.Trackers() {
 		var tr tracker.Tracker
@@ -391,7 +439,7 @@ func TestBadTemplateFailsInit(t *testing.T) {
 		t.Fatal(err)
 	}
 	st, _ := state.Open(filepath.Join(dir, "s.json"), path)
-	w := &Worker{Config: cfg, Sources: []*Source{{Tracker: tr, Settings: ts}}, State: st, Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	w := &Worker{Config: cfg, Sources: []*Source{{Tracker: tr, Settings: ts}}, State: st, Log: slog.New(slog.NewTextHandler(io.Discard, nil)), ID: "w1"}
 	if err := w.Init(); err == nil || !strings.Contains(err.Error(), "review") || !strings.HasPrefix(err.Error(), "github: ") {
 		t.Fatalf("expected template error, got %v", err)
 	}
@@ -407,7 +455,7 @@ func TestSharedGitHubPromptFailsForJira(t *testing.T) {
 		t.Fatal(err)
 	}
 	st, _ := state.Open(filepath.Join(dir, "s.json"), path)
-	w := &Worker{Config: cfg, State: st, Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	w := &Worker{Config: cfg, State: st, Log: slog.New(slog.NewTextHandler(io.Discard, nil)), ID: "w1"}
 	gts, _ := cfg.Tracker(config.TrackerGitHub)
 	jts, _ := cfg.Tracker(config.TrackerJira)
 	gt, _ := github.NewTracker(board, project(), gts.Statuses)
@@ -669,5 +717,91 @@ func TestOnlyWatchedTrackersCount(t *testing.T) {
 	}
 	if len(res.Started) != 2 || res.Running != 2 || !w.State.Has("jira:9") {
 		t.Fatalf("started %v running %d", res.Started, res.Running)
+	}
+}
+
+func TestPinsStartedIssueAndSkipsOthersPins(t *testing.T) {
+	board := &fakeBoard{items: []github.Item{
+		issue("a", 1, "Ready"),
+		issue("b", 2, "Ready", "t3aw:other"), // another worker's issue
+		issue("c", 3, "Ready", "T3AW:W1"),    // pinned to this worker already
+	}}
+	w := newWorker(t, "concurrency: 5\n", board, nil, &fakeDispatcher{})
+	if got := w.PinnedTo(items(t, w.Sources[0])[1]); got != "other" {
+		t.Errorf("PinnedTo = %q", got)
+	}
+	res, err := w.Tick(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(res.Started, []string{"acme/app#1", "acme/app#3"}) {
+		t.Fatalf("started %v", res.Started)
+	}
+	if !reflect.DeepEqual(board.labelOps, []string{"I_a+t3aw:w1"}) {
+		t.Errorf("label ops = %v", board.labelOps)
+	}
+	if !reflect.DeepEqual(board.sets, []string{"a=In Progress", "c=In Progress"}) {
+		t.Errorf("sets = %v", board.sets)
+	}
+}
+
+func TestPinRaceSmallerWorkerIDWins(t *testing.T) {
+	// Worker "a" pins the issue at the same time and wins.
+	board := &fakeBoard{items: []github.Item{issue("a", 1, "Ready")}, rival: "t3aw:a"}
+	d := &fakeDispatcher{}
+	w := newWorker(t, "", board, nil, d)
+	res, err := w.Tick(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Started)+len(res.Failed) != 0 || len(d.reqs) != 0 || len(board.sets) != 0 || w.State.Len() != 0 {
+		t.Fatalf("the losing worker must not touch the issue: %+v sets %v", res, board.sets)
+	}
+	if !reflect.DeepEqual(board.labelOps, []string{"I_a+t3aw:w1", "I_a-t3aw:w1"}) {
+		t.Errorf("label ops = %v", board.labelOps)
+	}
+	if res, _ := w.Tick(context.Background()); res.Ready != 0 {
+		t.Errorf("an issue pinned to another worker is no candidate: %+v", res)
+	}
+
+	// Worker "z" pins it at the same time and loses.
+	board = &fakeBoard{items: []github.Item{issue("a", 1, "Ready")}, rival: "t3aw:z"}
+	w = newWorker(t, "", board, nil, &fakeDispatcher{})
+	if res, _ := w.Tick(context.Background()); !reflect.DeepEqual(res.Started, []string{"acme/app#1"}) {
+		t.Fatalf("started %v", res.Started)
+	}
+	if !reflect.DeepEqual(board.labelOps, []string{"I_a+t3aw:w1"}) {
+		t.Errorf("label ops = %v", board.labelOps)
+	}
+}
+
+func TestFailedStartUnpinsNewIssueOnly(t *testing.T) {
+	board := &fakeBoard{items: []github.Item{issue("a", 1, "Ready"), issue("b", 2, "Ready", "t3aw:w1")}}
+	d := &fakeDispatcher{fail: map[string]bool{"acme/app#1": true, "acme/app#2": true}}
+	w := newWorker(t, "concurrency: 2\n", board, nil, d)
+	res, _ := w.Tick(context.Background())
+	if len(res.Failed) != 2 {
+		t.Fatalf("failed %v", res.Failed)
+	}
+	// b keeps its pin: its earlier thread lives with this worker.
+	if !reflect.DeepEqual(board.labelOps, []string{"I_a+t3aw:w1", "I_a-t3aw:w1"}) {
+		t.Errorf("label ops = %v", board.labelOps)
+	}
+}
+
+func TestJiraPin(t *testing.T) {
+	other := jiraIssue(2, "Ready")
+	other.Labels = []string{"t3aw:other"}
+	jf := jiratest.New(jiraIssue(1, "Ready"), other)
+	w := newWorker(t, "concurrency: 2\n", nil, jf, &fakeDispatcher{})
+	res, err := w.Tick(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(res.Started, []string{"TEAM-1"}) {
+		t.Fatalf("started %v", res.Started)
+	}
+	if got := jf.Labels("TEAM-1"); !reflect.DeepEqual(got, []string{"t3aw:w1"}) {
+		t.Errorf("labels = %v", got)
 	}
 }

@@ -141,6 +141,8 @@ func (f *Fake) Run(_ context.Context, _ string, args ...string) ([]byte, error) 
 		return f.view(args)
 	case "jira workitem transition":
 		return f.transition(args)
+	case "jira workitem edit":
+		return f.edit(args)
 	}
 	return nil, fmt.Errorf("exit status 1: fake acli: unexpected command %q", strings.Join(args, " "))
 }
@@ -224,6 +226,38 @@ func (f *Fake) transition(args []string) ([]byte, error) {
 		}
 	}
 	return result(false, "Issue does not exist")
+}
+
+// Labels returns the labels of a work item.
+func (f *Fake) Labels(key string) []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, is := range f.Issues {
+		if is.Key == key {
+			return slices.Clone(is.Labels)
+		}
+	}
+	return nil
+}
+
+// edit supports adding (--labels) and removing (--remove-labels) labels.
+func (f *Fake) edit(args []string) ([]byte, error) {
+	key := flagValue(args, "--key")
+	for _, is := range f.Issues {
+		if is.Key != key {
+			continue
+		}
+		for _, l := range strings.Split(flagValue(args, "--labels"), ",") {
+			if l != "" && !slices.Contains(is.Labels, l) {
+				is.Labels = append(is.Labels, l)
+			}
+		}
+		for _, l := range strings.Split(flagValue(args, "--remove-labels"), ",") {
+			is.Labels = slices.DeleteFunc(is.Labels, func(x string) bool { return x == l })
+		}
+		return []byte("✓ Work item " + key + " updated\n"), nil
+	}
+	return nil, errors.New("exit status 1: Die Vorgänge existieren nicht oder sie haben keine Berechtigung sie zu sehen")
 }
 
 func (f *Fake) canonical(status string) string {

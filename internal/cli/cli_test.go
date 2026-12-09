@@ -16,12 +16,14 @@ import (
 	"github.com/u-nik/t3-code-agentic-worker/internal/config"
 	"github.com/u-nik/t3-code-agentic-worker/internal/jira/jiratest"
 	"github.com/u-nik/t3-code-agentic-worker/internal/state"
+	"github.com/u-nik/t3-code-agentic-worker/internal/worker"
 )
 
 // fakeGitHub serves the GraphQL queries t3aw sends.
 type fakeGitHub struct {
 	mu     sync.Mutex
-	status map[string]string // item id -> status name
+	status map[string]string   // item id -> status name
+	labels map[string][]string // issue node id -> label names
 }
 
 var options = []map[string]string{
@@ -54,12 +56,28 @@ func (f *fakeGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			"id": "PVT", "title": "Board", "url": "https://github.com/orgs/acme/projects/1", "number": 1, "closed": false,
 			"field": map[string]any{"__typename": "ProjectV2SingleSelectField", "id": "FIELD", "name": "Status", "options": options},
 		}}}
+	case strings.Contains(q.Query, "repository(owner"):
+		data = map[string]any{"repository": map[string]any{"id": "R", "label": map[string]any{"id": "L:" + q.Variables["label"].(string)}}}
+	case strings.Contains(q.Query, "addLabelsToLabelable"):
+		id := q.Variables["id"].(string)
+		f.labels[id] = append(f.labels[id], strings.TrimPrefix(q.Variables["labels"].([]any)[0].(string), "L:"))
+		data = map[string]any{"addLabelsToLabelable": map[string]any{}}
+	case strings.Contains(q.Query, "labels(first: 100)"):
+		var nodes []any
+		for _, l := range f.labels[q.Variables["id"].(string)] {
+			nodes = append(nodes, map[string]any{"name": l})
+		}
+		data = map[string]any{"node": map[string]any{"labels": map[string]any{"nodes": nodes}}}
 	case strings.Contains(q.Query, "updateProjectV2ItemFieldValue"):
 		f.status[q.Variables["item"].(string)] = optionName(q.Variables["option"].(string))
 		data = map[string]any{"updateProjectV2ItemFieldValue": map[string]any{"projectV2Item": map[string]any{"id": q.Variables["item"]}}}
 	case strings.Contains(q.Query, "items("):
 		var nodes []any
 		for i, id := range []string{"i1", "i2", "i3"} {
+			labels := []any{}
+			for _, l := range f.labels["I_"+id] {
+				labels = append(labels, map[string]any{"name": l})
+			}
 			nodes = append(nodes, map[string]any{
 				"id": id, "isArchived": false,
 				"fieldValueByName": map[string]any{"name": f.status[id]},
@@ -67,7 +85,7 @@ func (f *fakeGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 					"__typename": "Issue", "id": "I_" + id, "number": i + 1, "title": "Issue " + id,
 					"url": "https://github.com/acme/app/issues/" + id, "state": "OPEN",
 					"repository": map[string]any{"nameWithOwner": "acme/app", "name": "app", "owner": map[string]any{"login": "acme"}},
-					"labels":     map[string]any{"nodes": []any{}}, "assignees": map[string]any{"nodes": []any{}},
+					"labels":     map[string]any{"nodes": labels}, "assignees": map[string]any{"nodes": []any{}},
 				},
 			})
 		}
@@ -92,7 +110,9 @@ func setup(t *testing.T) (dir string, gh *fakeGitHub, hooks *[]map[string]any) {
 // fake GitHub, a fake acli and a fake T3 Code webhook.
 func setupWith(t *testing.T, trackers ...string) (dir string, gh *fakeGitHub, jf *jiratest.Fake, hooks *[]map[string]any) {
 	t.Helper()
-	gh = &fakeGitHub{status: map[string]string{"i1": "Ready", "i2": "Ready", "i3": "Ready"}}
+	gh = &fakeGitHub{status: map[string]string{"i1": "Ready", "i2": "Ready", "i3": "Ready"}, labels: map[string][]string{}}
+	claimDelay = 0
+	t.Cleanup(func() { claimDelay = worker.DefaultClaimDelay })
 	ghSrv := httptest.NewServer(gh)
 	t.Cleanup(ghSrv.Close)
 
@@ -183,6 +203,36 @@ func TestRunOnceWebhook(t *testing.T) {
 		t.Fatalf("%v\n%s", err, out)
 	}
 	for _, want := range []string{"Sessions started by t3aw: 2 of 2", "acme/app#2", "acme/app#3", "Ready queue: 0"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("status output missing %q:\n%s", want, out)
+		}
+	}
+}
+
+func TestPinnedToOtherWorker(t *testing.T) {
+	dir, gh, hooks := setup(t)
+	cfgPath := filepath.Join(dir, config.FileName)
+	if err := os.WriteFile(filepath.Join(dir, config.LocalFileName), []byte("worker_id: b\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gh.labels["I_i1"] = []string{"t3aw:a"} // worker a started #1 earlier
+
+	out, err := run(t, "run", "--once", "-c", cfgPath)
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	if len(*hooks) != 2 || gh.status["i1"] != "Ready" || gh.status["i2"] != "In Progress" || gh.status["i3"] != "In Progress" {
+		t.Fatalf("#1 must wait for worker a: hooks=%d statuses=%v", len(*hooks), gh.status)
+	}
+	if got := gh.labels["I_i2"]; !slices.Equal(got, []string{"t3aw:b"}) {
+		t.Errorf("labels of #2 = %v", got)
+	}
+
+	out, err = run(t, "status", "-c", cfgPath)
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	for _, want := range []string{"Pinned to other workers: 1", "acme/app#1  Issue i1  (waits for worker a)", "Worker id: b"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("status output missing %q:\n%s", want, out)
 		}

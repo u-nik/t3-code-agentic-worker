@@ -34,6 +34,17 @@ func (b *fakeBoard) SetStatus(_ context.Context, _ *Project, itemID, optionID st
 	b.sets = append(b.sets, itemID+"="+optionID)
 	return nil
 }
+func (b *fakeBoard) IssueLabels(_ context.Context, id string) ([]string, error) {
+	return []string{"labels of " + id}, nil
+}
+func (b *fakeBoard) AddLabel(_ context.Context, is *Issue, name string) error {
+	b.sets = append(b.sets, is.NodeID+"+"+name)
+	return nil
+}
+func (b *fakeBoard) RemoveLabel(_ context.Context, is *Issue, name string) error {
+	b.sets = append(b.sets, is.NodeID+"-"+name)
+	return nil
+}
 
 func TestResolveStatusesUnknown(t *testing.T) {
 	_, err := ResolveStatuses(map[string]string{"ready": "Todo"}, fixtureProject())

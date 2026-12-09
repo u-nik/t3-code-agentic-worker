@@ -59,6 +59,42 @@ var DefaultTitles = map[string]string{
 
 var roleName = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
 
+// workerID keeps the pin label (t3aw:<id>) valid on GitHub (at most 50
+// characters) and in Jira (no spaces).
+var workerID = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,39}$`)
+
+// DefaultWorkerID returns the worker id derived from the host name (see
+// HostWorkerID).
+func DefaultWorkerID() (string, error) {
+	host, err := os.Hostname()
+	if err != nil {
+		return "", fmt.Errorf("worker_id: cannot use the host name (%w); set worker_id in %s", err, LocalFileName)
+	}
+	id := HostWorkerID(host)
+	if id == "" {
+		return "", fmt.Errorf("worker_id: the host name %q gives no id; set worker_id in %s", host, LocalFileName)
+	}
+	return id, nil
+}
+
+// HostWorkerID turns a host name into a worker id: its part before the first
+// dot, lower case, with every character other than a-z, 0-9, "_" and "-"
+// replaced by "-". It returns "" if nothing is left.
+func HostWorkerID(host string) string {
+	host, _, _ = strings.Cut(strings.ToLower(strings.TrimSpace(host)), ".")
+	id := strings.Map(func(r rune) rune {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '_' || r == '-' {
+			return r
+		}
+		return '-'
+	}, host)
+	id = strings.Trim(id, "-_")
+	if len(id) > 40 {
+		id = strings.TrimRight(id[:40], "-_")
+	}
+	return id
+}
+
 // Config is the content of agentic-worker.yaml.
 type Config struct {
 	Version int `yaml:"version"`
@@ -75,9 +111,12 @@ type Config struct {
 	PollInterval Duration          `yaml:"poll_interval"`
 	StaleAfter   Duration          `yaml:"stale_after"`
 	StateFile    string            `yaml:"state_file"`
-	Dispatcher   Dispatcher        `yaml:"dispatcher"`
-	Prompt       string            `yaml:"prompt"`
-	ResumePrompt string            `yaml:"resume_prompt"`
+	// WorkerID names this worker in the label that pins a work item to it
+	// (t3aw:<id>). Default: the host name (see DefaultWorkerID).
+	WorkerID     string     `yaml:"worker_id"`
+	Dispatcher   Dispatcher `yaml:"dispatcher"`
+	Prompt       string     `yaml:"prompt"`
+	ResumePrompt string     `yaml:"resume_prompt"`
 
 	// Path is the absolute path of the loaded agentic-worker.yaml.
 	Path string `yaml:"-"`
@@ -432,6 +471,9 @@ func (c *Config) Validate() error {
 	}
 	if c.StaleAfter.Duration < 0 {
 		add("stale_after: must not be negative")
+	}
+	if c.WorkerID != "" && !workerID.MatchString(c.WorkerID) {
+		add("worker_id: %q must be 1-40 characters a-z, 0-9, \".\", \"_\" or \"-\", starting with a letter or digit", c.WorkerID)
 	}
 
 	c.trackers = nil

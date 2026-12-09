@@ -173,6 +173,29 @@ func (a *ACLI) Description(ctx context.Context, key string) (string, error) {
 	return ADFText(is.Fields.Description), nil
 }
 
+// Labels loads the labels of a work item.
+func (a *ACLI) Labels(ctx context.Context, key string) ([]string, error) {
+	out, err := a.acli(ctx, "jira", "workitem", "view", key, "--fields", "labels", "--json")
+	if err != nil {
+		return nil, err
+	}
+	var is Issue
+	if err := json.Unmarshal(jsonPart(out), &is); err != nil || is.Key == "" {
+		return nil, fmt.Errorf("acli jira workitem view: unexpected output: %s", truncate(string(out), 300))
+	}
+	if is.Fields.Labels == nil {
+		return []string{}, nil
+	}
+	return is.Fields.Labels, nil
+}
+
+// EditLabel adds (flag "--labels") or removes (flag "--remove-labels") a
+// label. Only acli's exit status counts; read the labels back to be sure.
+func (a *ACLI) EditLabel(ctx context.Context, key, flag, label string) error {
+	_, err := a.acli(ctx, "jira", "workitem", "edit", "--key", key, flag, label, "--yes")
+	return err
+}
+
 // Transition moves a work item to a status. acli exits with 0 even when the
 // transition fails, so the JSON result decides.
 func (a *ACLI) Transition(ctx context.Context, key, status string) error {

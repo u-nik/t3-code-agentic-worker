@@ -24,6 +24,10 @@ concurrency: 2
 poll_interval: 60s
 # Release a slot when a session has been running for longer than this (0 = never).
 stale_after: 0
+# Name of this worker in the label that pins a work item to it (t3aw:<id>),
+# so that the item comes back to this machine's T3 thread. Every worker on a
+# board needs its own; set it in agentic-worker.local.yaml. Default: the host name.
+# worker_id: mac-studio
 
 dispatcher:
   # webhook: call a T3 Code scheduled task with a webhook trigger.

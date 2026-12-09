@@ -263,6 +263,21 @@ func (t *Tracker) SetStatus(ctx context.Context, it tracker.Item, role string) e
 	return t.acli.Transition(ctx, it.Ref, name)
 }
 
+// Labels implements tracker.Tracker.
+func (t *Tracker) Labels(ctx context.Context, it tracker.Item) ([]string, error) {
+	return t.acli.Labels(ctx, it.Ref)
+}
+
+// AddLabel implements tracker.Tracker.
+func (t *Tracker) AddLabel(ctx context.Context, it tracker.Item, name string) error {
+	return t.acli.EditLabel(ctx, it.Ref, "--labels", name)
+}
+
+// RemoveLabel implements tracker.Tracker.
+func (t *Tracker) RemoveLabel(ctx context.Context, it tracker.Item, name string) error {
+	return t.acli.EditLabel(ctx, it.Ref, "--remove-labels", name)
+}
+
 var issueFields = []string{
 	"key", "number", "title", "body", "url", "slug", "ref", "type", "priority",
 	"labels", "assignees", "author", "id",
