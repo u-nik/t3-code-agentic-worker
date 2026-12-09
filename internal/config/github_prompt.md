@@ -39,6 +39,9 @@ If acceptance criteria are missing, the requirement is ambiguous or you would ha
 
 ## 4. Finish
 - Push and open a draft pull request that contains "Closes #{{.issue.number}}", a short summary and how you tested it.
+- Wait for the pull request's checks and automated reviews (for example CodeRabbit) before you hand it over. In T3 Code, watch the pull request until its checks finish (`watch_pull_request` with `until: "checks"`) and end your turn; you are woken for failed checks and new comments. Elsewhere, wait with `gh pr checks <number> --watch`.
+- Fix failing checks. Address every automated review comment: change the code, or reply on the pull request why not. Push and wait again, at most three times; list what is still open in the pull request description. If no automated review comes once the checks have finished, go on.
+- Stop watching the pull request (`unwatch_pull_request`), so that later comments do not wake you.
 - Set the status to "{{.status.review}}".
 - Comment on the issue with a link to the pull request.
 

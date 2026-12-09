@@ -317,6 +317,36 @@ func TestTrackedSessionEnded(t *testing.T) {
 	}
 }
 
+func TestSlotHeldWhileThreadActive(t *testing.T) {
+	board := &fakeBoard{items: []github.Item{issue("a", 1, "Ready"), issue("b", 2, "Ready")}}
+	d := trackingDispatcher{&fakeDispatcher{trackOK: true, sessions: map[string]dispatch.SessionState{}}}
+	w := newWorker(t, "concurrency: 1\n", board, nil, d)
+	if res, _ := w.Tick(context.Background()); !reflect.DeepEqual(res.Started, []string{"acme/app#1"}) {
+		t.Fatalf("started %v", res.Started)
+	}
+
+	// The agent set "review" but its thread still works: it waits for the
+	// pull request's checks and AI reviews, then addresses their comments.
+	board.setStatus("a", "In Review")
+	for _, status := range []string{"waiting", "running"} {
+		d.sessions["s-acme/app#1"] = dispatch.SessionState{Status: status, Active: true}
+		res, _ := w.Tick(context.Background())
+		if len(res.Released) != 0 || len(res.Started) != 0 || res.Running != 1 {
+			t.Fatalf("%s: the active thread must keep its slot: %+v", status, res)
+		}
+	}
+
+	// The thread is idle: the slot frees up for b, a keeps its status.
+	d.sessions["s-acme/app#1"] = dispatch.SessionState{Status: "completed"}
+	res, _ := w.Tick(context.Background())
+	if !reflect.DeepEqual(res.Released, []string{"acme/app#1"}) || !reflect.DeepEqual(res.Started, []string{"acme/app#2"}) {
+		t.Fatalf("released %v started %v", res.Released, res.Started)
+	}
+	if st := board.items[0].Status; st != "In Review" {
+		t.Errorf("status = %s, want In Review", st)
+	}
+}
+
 func TestStaleAndRemoved(t *testing.T) {
 	board := &fakeBoard{items: []github.Item{issue("a", 1, "Ready"), issue("b", 2, "Ready")}}
 	w := newWorker(t, "concurrency: 2\nstale_after: 1h\n", board, nil, &fakeDispatcher{})
@@ -456,7 +486,7 @@ func TestBackoffAfterFailure(t *testing.T) {
 func TestReadyAgainContinuesPreviousSession(t *testing.T) {
 	for _, trackable := range []bool{true, false} {
 		board := &fakeBoard{items: []github.Item{issue("a", 1, "Ready")}}
-		d := trackingDispatcher{&fakeDispatcher{trackOK: trackable}}
+		d := trackingDispatcher{&fakeDispatcher{trackOK: trackable, sessions: map[string]dispatch.SessionState{}}}
 		w := newWorker(t, "", board, nil, d)
 		if _, err := w.Tick(context.Background()); err != nil {
 			t.Fatal(err)
@@ -465,8 +495,10 @@ func TestReadyAgainContinuesPreviousSession(t *testing.T) {
 			t.Errorf("first start must not resume, got %q", d.reqs[0].Previous)
 		}
 
-		// The agent asks a question; a human answers and moves the issue back.
+		// The agent asks a question and ends its turn; a human answers and
+		// moves the issue back.
 		board.setStatus("a", "Needs Info")
+		d.sessions["s-acme/app#1"] = dispatch.SessionState{Status: "completed"}
 		if res, _ := w.Tick(context.Background()); len(res.Released) != 1 {
 			t.Fatalf("released %v", res.Released)
 		}
@@ -532,8 +564,10 @@ func TestJiraLifecycle(t *testing.T) {
 		t.Errorf("claims = %+v", c)
 	}
 
-	// The agent asks a question; a human answers and moves it back to Ready.
+	// The agent asks a question and ends its turn; a human answers and moves
+	// it back to Ready.
 	jf.SetStatus("TEAM-1", "Needs Info")
+	d.sessions = map[string]dispatch.SessionState{"s-TEAM-1": {Status: "completed"}}
 	if res, _ := w.Tick(context.Background()); !reflect.DeepEqual(res.Released, []string{"TEAM-1"}) {
 		t.Fatalf("released %v", res.Released)
 	}

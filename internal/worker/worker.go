@@ -356,6 +356,7 @@ func (w *Worker) reconcile(ctx context.Context, src *Source, byID map[string]tra
 	var released []string
 	for _, c := range w.Claims(src) {
 		it, ok := byID[c.ItemID]
+		tracked := sessions != nil && c.Trackable && c.SessionID != ""
 		reason := ""
 		switch {
 		case !ok || it.Removed:
@@ -364,8 +365,18 @@ func (w *Worker) reconcile(ctx context.Context, src *Source, byID map[string]tra
 			reason = "issue closed"
 		case it.Status != inProgress:
 			reason = fmt.Sprintf("status is now %q", it.Status)
-		}
-		if reason == "" && sessions != nil && c.Trackable && c.SessionID != "" {
+			// The agent may go on after the status change, for example while
+			// T3 Code watches its pull request for checks and AI reviews and
+			// wakes it for their comments. The slot stays taken until the
+			// thread is idle; a thread that cannot be checked frees it.
+			if tracked {
+				if ss, err := sessions.SessionState(ctx, c.SessionID); err == nil && ss.Active {
+					w.Log.Debug("status changed, thread still active; keeping its slot",
+						"issue", c.IssueRef, "status", it.Status, "session", ss.Status)
+					reason = ""
+				}
+			}
+		case tracked:
 			ss, err := sessions.SessionState(ctx, c.SessionID)
 			switch {
 			case err != nil:
@@ -376,7 +387,7 @@ func (w *Worker) reconcile(ctx context.Context, src *Source, byID map[string]tra
 			}
 		}
 		if reason == "" && w.Config.StaleAfter.Duration > 0 && w.now().Sub(c.ClaimedAt) > w.Config.StaleAfter.Duration {
-			reason = fmt.Sprintf("stale after %s; the issue stays in %q", w.Config.StaleAfter.String(), inProgress)
+			reason = fmt.Sprintf("stale after %s; the issue stays in %q", w.Config.StaleAfter.String(), it.Status)
 			w.Log.Warn("releasing stale session", "issue", c.IssueRef, "since", c.ClaimedAt.Format(time.RFC3339))
 		}
 		if reason == "" {
