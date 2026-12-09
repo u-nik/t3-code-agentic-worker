@@ -120,7 +120,7 @@ Every status name is checked against the options of the project's field at start
    - is closed or removed from the project,
    - (cli dispatcher) its T3 thread has ended. If the agent ended without changing the status, the issue is moved to `failed` (if configured),
    - has been running longer than `stale_after` (the issue stays in `in_progress` for you to look at).
-3. Open issues in `ready` that pass the filters fill the free slots from the top of the board. For each one, `t3aw` sets `in_progress` **first** and then starts the session. If starting fails, the status goes back to `ready`.
+3. Open issues in `ready` that pass the filters fill the free slots from the top of the board. For each one, `t3aw` sets `in_progress` **first** and then starts the session. If starting fails, the status goes back to `ready`. A configuration problem that would hit every issue (no model for the T3 project, unknown T3 project, `t3` not found, webhook URL or secret wrong, task disabled) stops `t3aw run` with a hint. Other failures are retried for that issue after two poll intervals, then with a doubling wait of at most 30 minutes.
 
 Issues someone moved to `in_progress` by hand do not take up a slot.
 
@@ -179,6 +179,8 @@ t3 thread start --json [--title …] [--provider … --model … --option k=v] [
 ```
 
 and passes the rendered prompt on stdin, so the prompt is a normal, trusted user message. If `t3` is not on your `PATH`, `t3aw` falls back to T3 Code's launcher in `~/.t3/bin` (or `$T3CODE_HOME/bin`). `t3aw` also polls the thread with `t3 thread show --json` and frees the slot when it ends. This requires T3 Code to run on the same machine as `t3aw`.
+
+Set `provider` and `model` unless the T3 project has a default model; otherwise T3 Code refuses to start the thread. The provider is the id of a provider instance in T3 Code (for example `claudeAgent`); `t3 thread list --json` shows the ids your threads use. Set `worktree` so that each session gets its own checkout instead of working in your project folder.
 
 ## Prompt
 

@@ -99,7 +99,12 @@ func (w *Webhook) Dispatch(ctx context.Context, req Request) (Session, error) {
 	outcome := resp.Header.Get("X-T3-Hook-Outcome")
 
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		return Session{}, fmt.Errorf("webhook returned HTTP %d: %s", resp.StatusCode, explain(resp.StatusCode, parsed.Error, respBody))
+		err := fmt.Errorf("webhook returned HTTP %d: %s", resp.StatusCode, explain(resp.StatusCode, parsed.Error, respBody))
+		switch resp.StatusCode {
+		case http.StatusNotFound, http.StatusUnauthorized, http.StatusForbidden, http.StatusConflict:
+			return Session{}, &ConfigError{Err: err, Hint: "check the webhook URL, the signing secret and that the T3 Code task is enabled"}
+		}
+		return Session{}, err
 	}
 	switch outcome {
 	case "", "accepted":
@@ -108,7 +113,7 @@ func (w *Webhook) Dispatch(ctx context.Context, req Request) (Session, error) {
 		// T3 Code already has a run for this dispatch id.
 		return Session{ID: parsed.DeliveryID, Note: "T3 Code reported a " + outcome + " delivery"}, nil
 	case "filtered":
-		return Session{}, fmt.Errorf("T3 Code accepted the request but its webhook filters did not match, so no session started")
+		return Session{}, &ConfigError{Err: errors.New("T3 Code accepted the request but its webhook filters did not match, so no session started"), Hint: "remove or adjust the filters of the T3 Code task"}
 	case "prompt_too_long":
 		return Session{}, fmt.Errorf("T3 Code rejected the filled-in prompt as too long")
 	default:

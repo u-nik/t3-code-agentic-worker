@@ -3,6 +3,7 @@ package dispatch
 
 import (
 	"context"
+	"errors"
 
 	"github.com/u-nik/t3-code-agentic-worker/internal/prompt"
 )
@@ -41,4 +42,26 @@ type SessionState struct {
 // Tracker reports the state of sessions it started.
 type Tracker interface {
 	SessionState(ctx context.Context, id string) (SessionState, error)
+}
+
+// ConfigError is a dispatch failure caused by the configuration (or the T3
+// Code setup). It fails the same way for every issue, so retrying is pointless.
+type ConfigError struct {
+	Err  error
+	Hint string
+}
+
+func (e *ConfigError) Error() string {
+	if e.Hint == "" {
+		return e.Err.Error()
+	}
+	return e.Err.Error() + "\nhint: " + e.Hint
+}
+
+func (e *ConfigError) Unwrap() error { return e.Err }
+
+// IsConfigError reports whether err is a ConfigError.
+func IsConfigError(err error) bool {
+	var ce *ConfigError
+	return errors.As(err, &ce)
 }

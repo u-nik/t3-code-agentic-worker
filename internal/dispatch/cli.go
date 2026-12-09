@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -102,7 +103,7 @@ func (c *CLI) Dispatch(ctx context.Context, req Request) (Session, error) {
 	defer cancel()
 	out, err := c.run(ctx, req.Prompt, c.Command, c.StartArgs(req)...)
 	if err != nil {
-		return Session{}, fmt.Errorf("%s thread start: %w", c.Command, err)
+		return Session{}, classifyCLIError(fmt.Errorf("%s thread start: %w", c.Command, err))
 	}
 	var res struct {
 		ThreadID string `json:"threadId"`
@@ -111,6 +112,20 @@ func (c *CLI) Dispatch(ctx context.Context, req Request) (Session, error) {
 		return Session{}, fmt.Errorf("%s thread start: unexpected output: %s", c.Command, truncate(string(out), 300))
 	}
 	return Session{ID: res.ThreadID, Trackable: true}, nil
+}
+
+// classifyCLIError marks failures of `t3 thread start` that no retry can fix.
+func classifyCLIError(err error) error {
+	msg := strings.ToLower(err.Error())
+	switch {
+	case errors.Is(err, exec.ErrNotFound):
+		return &ConfigError{Err: err, Hint: "set dispatcher.cli.command to the full path of the t3 CLI"}
+	case strings.Contains(msg, "no default model"):
+		return &ConfigError{Err: err, Hint: "the T3 project has no default model: set dispatcher.cli.provider and dispatcher.cli.model in agentic-worker.yaml (see `t3 thread list --json` for the provider ids in use)"}
+	case strings.Contains(msg, "no t3 code project matches"):
+		return &ConfigError{Err: err, Hint: "add the repository as a project in T3 Code, or set dispatcher.cli.project to a T3 project id or a folder inside a T3 project"}
+	}
+	return err
 }
 
 // activeStatuses are thread states that still occupy a slot. "waiting"

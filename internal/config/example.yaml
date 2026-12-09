@@ -53,11 +53,14 @@ dispatcher:
   cli:
     command: t3
     # project: .                 # T3 project id or a path inside the project
+    # Provider instance id and model. Required unless the T3 project has a
+    # default model; `t3 thread list --json` shows the ids your threads use.
     # provider: claudeAgent
     # model: claude-opus-5-5
     # options:
     #   effort: high
-    # worktree: main             # run in a new worktree based on this ref
+    # Recommended: give every session its own worktree instead of the project folder.
+    # worktree: origin/main      # base ref for the new worktree
     # branch: "feature/{{.issue.number}}-{{.issue.slug}}"
     title: "#{{.issue.number}} {{.issue.title}}"
 

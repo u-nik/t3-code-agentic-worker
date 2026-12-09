@@ -125,6 +125,12 @@ func newValidateCmd(g *globals) *cobra.Command {
 				fmt.Fprintf(out, "dispatcher:  webhook %s (%s)\n", dispatch.Redact(d.URL), signed)
 			case *dispatch.CLI:
 				fmt.Fprintf(out, "dispatcher:  cli %s thread start … %s\n", d.Command, d.Project)
+				if d.Model == "" {
+					fmt.Fprintln(out, "note:        no dispatcher.cli.provider/model set: the T3 project needs a default model, otherwise starting a session fails")
+				}
+				if d.Worktree == "" {
+					fmt.Fprintln(out, "note:        no dispatcher.cli.worktree set: sessions run directly in the project folder")
+				}
 			}
 			fmt.Fprintf(out, "concurrency: %d, poll interval %s\n", e.cfg.Concurrency, e.cfg.PollInterval.String())
 			fmt.Fprintln(out, "OK")

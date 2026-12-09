@@ -78,6 +78,8 @@ func (b *fakeBoard) setStatus(itemID, status string) {
 
 type fakeDispatcher struct {
 	reqs     []dispatch.Request
+	attempts int
+	err      error        // returned for failing issues; default "dispatch failed"
 	fail     map[int]bool // issue number -> fail
 	trackOK  bool
 	sessions map[string]dispatch.SessionState
@@ -86,8 +88,12 @@ type fakeDispatcher struct {
 func (d *fakeDispatcher) Name() string { return "fake" }
 
 func (d *fakeDispatcher) Dispatch(_ context.Context, req dispatch.Request) (dispatch.Session, error) {
+	d.attempts++
 	num := req.Data["issue"].(map[string]any)["number"].(int)
 	if d.fail[num] {
+		if d.err != nil {
+			return dispatch.Session{}, d.err
+		}
 		return dispatch.Session{}, errors.New("dispatch failed")
 	}
 	d.reqs = append(d.reqs, req)
@@ -304,5 +310,66 @@ func TestBadTemplateFailsInit(t *testing.T) {
 	w := &Worker{Config: cfg, Project: project(), Board: board, State: st, Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
 	if err := w.Init(); err == nil || !strings.Contains(err.Error(), "review") {
 		t.Fatalf("expected template error, got %v", err)
+	}
+}
+
+func TestConfigErrorStopsTick(t *testing.T) {
+	board := &fakeBoard{items: []github.Item{issue("a", 1, "Ready"), issue("b", 2, "Ready")}}
+	d := &fakeDispatcher{fail: map[int]bool{1: true, 2: true}, err: &dispatch.ConfigError{Err: errors.New("no default model"), Hint: "set model"}}
+	w := newWorker(t, "concurrency: 2\n", board, d)
+	_, err := w.Tick(context.Background())
+	if !dispatch.IsConfigError(err) || !strings.Contains(err.Error(), "stopping") {
+		t.Fatalf("expected config error, got %v", err)
+	}
+	if d.attempts != 1 {
+		t.Errorf("must stop after the first config error, attempts = %d", d.attempts)
+	}
+	if !reflect.DeepEqual(board.sets, []string{"a=In Progress", "a=Ready"}) {
+		t.Errorf("sets = %v", board.sets)
+	}
+	// Run returns the error instead of polling forever.
+	if err := w.Run(context.Background()); !dispatch.IsConfigError(err) {
+		t.Errorf("Run must stop on config errors, got %v", err)
+	}
+}
+
+func TestBackoffAfterFailure(t *testing.T) {
+	board := &fakeBoard{items: []github.Item{issue("a", 1, "Ready")}}
+	d := &fakeDispatcher{fail: map[int]bool{1: true}}
+	w := newWorker(t, "poll_interval: 60s\n", board, d)
+	now := time.Now()
+	w.Now = func() time.Time { return now }
+
+	tick := func(at time.Duration) TickResult {
+		w.Now = func() time.Time { return now.Add(at) }
+		res, err := w.Tick(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res
+	}
+	tick(0) // failure 1: wait 2m
+	if res := tick(time.Minute); len(res.Failed) != 0 || res.Ready != 0 {
+		t.Fatalf("must not retry during backoff: %+v", res)
+	}
+	tick(2 * time.Minute) // failure 2: wait 4m
+	if res := tick(5 * time.Minute); len(res.Failed) != 0 {
+		t.Fatalf("must still back off: %+v", res)
+	}
+	d.fail = nil
+	if res := tick(6 * time.Minute); !reflect.DeepEqual(res.Started, []string{"acme/app#1"}) {
+		t.Fatalf("expected start after backoff: %+v", res)
+	}
+	if d.attempts != 3 {
+		t.Errorf("attempts = %d", d.attempts)
+	}
+	if _, ok := w.backoff["a"]; ok {
+		t.Error("backoff must be cleared after a successful start")
+	}
+	for i := 0; i < 10; i++ {
+		w.recordFailure("x")
+	}
+	if wait := w.backoff["x"].until.Sub(w.now()); wait != maxBackoff {
+		t.Errorf("backoff must be capped at %s, got %s", maxBackoff, wait)
 	}
 }

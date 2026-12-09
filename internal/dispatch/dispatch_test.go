@@ -220,3 +220,41 @@ func TestResolveCommand(t *testing.T) {
 		t.Error("unknown command must fail")
 	}
 }
+
+func TestCLIConfigErrors(t *testing.T) {
+	cases := map[string]bool{
+		"exit status 1: Pass modelSelection: the project has no default model. orchestrator_capabilities lists providers and models.": true,
+		"exit status 1: No T3 Code project matches '/x'. Pass a project id or a path inside a project.":                               true,
+		"exit status 1: server not running": false,
+	}
+	for msg, isConfig := range cases {
+		var calls []call
+		c := NewCLI(CLI{Command: "t3", Project: "/repo", Timeout: time.Second})
+		c.run = fakeRun(&calls, "", errors.New(msg))
+		_, err := c.Dispatch(context.Background(), request())
+		if IsConfigError(err) != isConfig {
+			t.Errorf("%q: IsConfigError = %v", msg, !isConfig)
+		}
+		if isConfig && !strings.Contains(err.Error(), "hint:") {
+			t.Errorf("%q: missing hint in %q", msg, err)
+		}
+	}
+	c := NewCLI(CLI{Command: "definitely-not-a-command-t3aw", Project: "/repo", Timeout: time.Second})
+	if _, err := c.Dispatch(context.Background(), request()); !IsConfigError(err) {
+		t.Errorf("missing command must be a config error, got %v", err)
+	}
+}
+
+func TestWebhookConfigErrors(t *testing.T) {
+	for status, isConfig := range map[int]bool{404: true, 401: true, 409: true, 500: false, 429: false} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(status)
+		}))
+		wh, _ := NewWebhook(srv.URL+"/api/hooks/h/tok", "", "X", nil, time.Second, "ua")
+		_, err := wh.Dispatch(context.Background(), request())
+		srv.Close()
+		if err == nil || IsConfigError(err) != isConfig {
+			t.Errorf("HTTP %d: err = %v, config = %v", status, err, IsConfigError(err))
+		}
+	}
+}

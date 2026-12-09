@@ -37,7 +37,17 @@ type Worker struct {
 	Now        func() time.Time
 
 	statuses prompt.Statuses
+	backoff  map[string]retry // item id -> retry state after failed starts
 }
+
+// retry tracks failed start attempts of one issue.
+type retry struct {
+	failures int
+	until    time.Time
+}
+
+// maxBackoff caps the wait before retrying an issue whose start failed.
+const maxBackoff = 30 * time.Minute
 
 // TickResult summarizes one poll cycle.
 type TickResult struct {
@@ -119,6 +129,11 @@ func (w *Worker) Run(ctx context.Context) error {
 			if ctx.Err() != nil {
 				return nil
 			}
+			if dispatch.IsConfigError(err) {
+				// Every issue would fail the same way; stop instead of
+				// moving issues back and forth on every poll.
+				return err
+			}
 			w.Log.Error("poll failed", "err", err)
 		}
 		select {
@@ -168,9 +183,15 @@ func (w *Worker) Tick(ctx context.Context) (TickResult, error) {
 		}
 		if err := w.start(ctx, it); err != nil {
 			res.Failed = append(res.Failed, it.Issue.Ref())
-			w.Log.Error("could not start session", "issue", it.Issue.Ref(), "err", err)
+			if dispatch.IsConfigError(err) {
+				res.Running = w.State.Len()
+				return res, fmt.Errorf("could not start a session for %s, stopping: %w", it.Issue.Ref(), err)
+			}
+			wait := w.recordFailure(it.ID)
+			w.Log.Error("could not start session", "issue", it.Issue.Ref(), "err", err, "retry_in", wait.String())
 			continue
 		}
+		delete(w.backoff, it.ID)
 		res.Started = append(res.Started, it.Issue.Ref())
 		free--
 	}
@@ -194,6 +215,9 @@ func (w *Worker) Candidates(items []github.Item) []github.Item {
 		if w.State.Has(it.ID) {
 			continue
 		}
+		if r, ok := w.backoff[it.ID]; ok && w.now().Before(r.until) {
+			continue
+		}
 		if len(f.Repositories) > 0 && !containsFold(f.Repositories, it.Issue.Repository) {
 			continue
 		}
@@ -203,6 +227,31 @@ func (w *Worker) Candidates(items []github.Item) []github.Item {
 		out = append(out, it)
 	}
 	return out
+}
+
+// recordFailure schedules the next attempt for an issue whose start failed:
+// two poll intervals after the first failure, doubling up to maxBackoff.
+func (w *Worker) recordFailure(itemID string) time.Duration {
+	if w.backoff == nil {
+		w.backoff = map[string]retry{}
+	}
+	r := w.backoff[itemID]
+	r.failures++
+	wait := w.Config.PollInterval.Duration
+	for i := 0; i < r.failures && wait < maxBackoff; i++ {
+		wait *= 2
+	}
+	wait = min(wait, maxBackoff)
+	r.until = w.now().Add(wait)
+	w.backoff[itemID] = r
+	return wait
+}
+
+func (w *Worker) now() time.Time {
+	if w.Now == nil {
+		return time.Now()
+	}
+	return w.Now()
 }
 
 // reconcile releases claims whose sessions are over.
