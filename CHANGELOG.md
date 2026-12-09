@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.0](https://github.com/u-nik/t3-code-agentic-worker/compare/v0.3.0...v0.4.0) (2026-12-09)
+
+
+### Features
+
+* add Jira as a work item tracker via acli ([4c7e67f](https://github.com/u-nik/t3-code-agentic-worker/commit/4c7e67fa50e5166503466c9a184a6a279cd7bad7))
+
 ## [0.3.0](https://github.com/u-nik/t3-code-agentic-worker/compare/v0.2.3...v0.3.0) (2026-12-09)
 
 
