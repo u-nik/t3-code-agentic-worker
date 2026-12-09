@@ -1,0 +1,70 @@
+# T3 Code Agentic Worker configuration.
+# Docs: https://github.com/u-nik/t3-code-agentic-worker#configuration
+#
+# Per-machine settings and secrets (webhook URL, concurrency, ...) belong in
+# agentic-worker.local.yaml next to this file. Add it to .gitignore.
+version: 1
+
+github:
+  # Organization or user that owns the GitHub Project (v2).
+  owner: my-org
+  # Project number, e.g. 2 for https://github.com/orgs/my-org/projects/2
+  project: 1
+  # Name of the single-select field that holds the workflow status.
+  status_field: Status
+  # host: github.com           # GitHub Enterprise: e.g. github.example.com or acme.ghe.com
+  # token_env: GITHUB_TOKEN    # default: $GITHUB_TOKEN, $GH_TOKEN, then `gh auth token`
+
+# Map of role -> exact option name of the status field.
+# ready, in_progress and question are required. Every role is available in the
+# prompt as {{.status.<role>}} and its option id as {{.status_id.<role>}}.
+statuses:
+  ready: Ready              # issues in this status are picked up
+  in_progress: In Progress  # set by t3aw right before a session starts
+  question: Needs Info      # the agent sets this when it asks a question in the issue
+  review: In Review         # the agent sets this when its pull request is ready
+  failed: Blocked           # the agent sets this on errors; t3aw also uses it when a
+                            # tracked session ends without a status change
+
+# Optional filters for issues in the ready status.
+filters:
+  repositories: []          # e.g. [my-org/backend]; empty = all repositories
+  labels: []                # issues must have all of these labels
+  exclude_labels: []        # issues with any of these labels are skipped
+
+# Maximum number of sessions running at the same time.
+concurrency: 2
+# How often the project board is polled.
+poll_interval: 60s
+# Release a slot when a session has been running for longer than this (0 = never).
+stale_after: 0
+
+dispatcher:
+  # webhook: call a T3 Code scheduled task with a webhook trigger.
+  # cli:     start the session with `t3 thread start` on this machine.
+  type: webhook
+  webhook:
+    # The URL contains a secret token. Prefer the environment variable or
+    # agentic-worker.local.yaml over committing it here.
+    url_env: T3AW_WEBHOOK_URL
+    # Optional HMAC-SHA256 signature (hex, prefix "sha256=") of the raw body.
+    secret_env: T3AW_WEBHOOK_SECRET
+    signature_header: X-T3AW-Signature-256
+  cli:
+    command: t3
+    # project: .                 # T3 project id or a path inside the project
+    # provider: claudeAgent
+    # model: claude-opus-5-5
+    # options:
+    #   effort: high
+    # worktree: main             # run in a new worktree based on this ref
+    # branch: "feature/{{.issue.number}}-{{.issue.slug}}"
+    title: "#{{.issue.number}} {{.issue.title}}"
+
+# Go template (https://pkg.go.dev/text/template) for the session prompt.
+# Data: .issue (number, title, body, url, slug, repository, repo_owner,
+# repo_name, labels, assignees, author, item_id, node_id), .project (id, host,
+# owner, number, title, url, status_field, status_field_id), .status,
+# .status_id, .statuses (all option names) and .worker (name, version).
+# Functions: join, lower, upper, trim, slug, indent, default.
+# Preview it with `t3aw prompt --issue <number>`.

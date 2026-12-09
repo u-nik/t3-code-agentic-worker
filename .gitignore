@@ -1,0 +1,7 @@
+/dist/
+/t3aw
+/t3aw.exe
+*.test
+*.out
+agentic-worker.local.yaml
+.DS_Store

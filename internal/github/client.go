@@ -1,0 +1,189 @@
+// Package github talks to the GitHub GraphQL API for Projects (v2).
+package github
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"os/exec"
+	"strings"
+	"time"
+)
+
+// Client is a minimal GitHub GraphQL client.
+type Client struct {
+	endpoint  string
+	token     string
+	userAgent string
+	http      *http.Client
+}
+
+// NewClient creates a client for the given GraphQL endpoint.
+func NewClient(endpoint, token, userAgent string) *Client {
+	return &Client{
+		endpoint:  endpoint,
+		token:     token,
+		userAgent: userAgent,
+		http:      &http.Client{Timeout: 30 * time.Second},
+	}
+}
+
+// GraphQLEndpoint returns the GraphQL URL for a GitHub host.
+func GraphQLEndpoint(host, override string) string {
+	if override != "" {
+		return override
+	}
+	host = strings.TrimSuffix(strings.TrimPrefix(strings.TrimPrefix(host, "https://"), "http://"), "/")
+	switch {
+	case host == "" || host == "github.com":
+		return "https://api.github.com/graphql"
+	case strings.HasSuffix(host, ".ghe.com"):
+		return "https://api." + host + "/graphql"
+	default:
+		return "https://" + host + "/api/graphql"
+	}
+}
+
+// ResolveToken finds a token in the environment or via `gh auth token`.
+func ResolveToken(ctx context.Context, host, tokenEnv string) (string, error) {
+	envs := []string{"GITHUB_TOKEN", "GH_TOKEN"}
+	if tokenEnv != "" {
+		envs = []string{tokenEnv}
+	}
+	for _, name := range envs {
+		if v := strings.TrimSpace(os.Getenv(name)); v != "" {
+			return v, nil
+		}
+	}
+	if host == "" {
+		host = "github.com"
+	}
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "gh", "auth", "token", "--hostname", host).Output()
+	if err == nil {
+		if tok := strings.TrimSpace(string(out)); tok != "" {
+			return tok, nil
+		}
+	}
+	return "", fmt.Errorf("no GitHub token found: set $%s or log in with `gh auth login -h %s -s project`", strings.Join(envs, " / $"), host)
+}
+
+type gqlRequest struct {
+	Query     string         `json:"query"`
+	Variables map[string]any `json:"variables,omitempty"`
+}
+
+type gqlError struct {
+	Type    string `json:"type"`
+	Message string `json:"message"`
+	Path    []any  `json:"path"`
+}
+
+type gqlResponse struct {
+	Data   json.RawMessage `json:"data"`
+	Errors []gqlError      `json:"errors"`
+}
+
+// Error is returned for GraphQL-level errors.
+type Error struct {
+	Errors []gqlError
+}
+
+func (e *Error) Error() string {
+	msgs := make([]string, 0, len(e.Errors))
+	for _, x := range e.Errors {
+		msgs = append(msgs, x.Message)
+	}
+	return "github graphql: " + strings.Join(msgs, "; ")
+}
+
+// IsNotFound reports whether the error is a GraphQL NOT_FOUND error.
+func IsNotFound(err error) bool {
+	var e *Error
+	if !errors.As(err, &e) {
+		return false
+	}
+	for _, x := range e.Errors {
+		if x.Type == "NOT_FOUND" {
+			return true
+		}
+	}
+	return false
+}
+
+// Do runs a GraphQL query and decodes data into out.
+func (c *Client) Do(ctx context.Context, query string, vars map[string]any, out any) error {
+	body, err := json.Marshal(gqlRequest{Query: query, Variables: vars})
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.endpoint, bytes.NewReader(body))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "bearer "+c.token)
+	req.Header.Set("User-Agent", c.userAgent)
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return fmt.Errorf("github graphql: %w", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 32<<20))
+	if err != nil {
+		return fmt.Errorf("github graphql: reading response: %w", err)
+	}
+	if resp.StatusCode != http.StatusOK {
+		msg := strings.TrimSpace(string(raw))
+		if len(msg) > 300 {
+			msg = msg[:300] + "…"
+		}
+		hint := ""
+		if resp.StatusCode == http.StatusUnauthorized {
+			hint = " (check the token)"
+		}
+		return fmt.Errorf("github graphql: HTTP %d%s: %s", resp.StatusCode, hint, msg)
+	}
+	var gr gqlResponse
+	if err := json.Unmarshal(raw, &gr); err != nil {
+		return fmt.Errorf("github graphql: decoding response: %w", err)
+	}
+	// Decode partial data even when errors are present so callers can decide
+	// whether the errors are fatal.
+	if out != nil && len(gr.Data) > 0 && string(gr.Data) != "null" {
+		if err := json.Unmarshal(gr.Data, out); err != nil {
+			return fmt.Errorf("github graphql: decoding data: %w", err)
+		}
+	}
+	if len(gr.Errors) > 0 {
+		return &Error{Errors: gr.Errors}
+	}
+	return nil
+}
+
+// onlyContentErrors reports whether every error points at an item's content,
+// e.g. an issue in a repository the token cannot read.
+func onlyContentErrors(err error) bool {
+	var e *Error
+	if !errors.As(err, &e) || len(e.Errors) == 0 {
+		return false
+	}
+	for _, x := range e.Errors {
+		found := false
+		for _, p := range x.Path {
+			if s, ok := p.(string); ok && s == "content" {
+				found = true
+			}
+		}
+		if !found {
+			return false
+		}
+	}
+	return true
+}

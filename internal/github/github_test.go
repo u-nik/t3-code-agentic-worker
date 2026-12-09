@@ -1,0 +1,164 @@
+package github
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+)
+
+func TestGraphQLEndpoint(t *testing.T) {
+	cases := map[string]string{
+		"":                        "https://api.github.com/graphql",
+		"github.com":              "https://api.github.com/graphql",
+		"acme.ghe.com":            "https://api.acme.ghe.com/graphql",
+		"https://git.example.com": "https://git.example.com/api/graphql",
+	}
+	for host, want := range cases {
+		if got := GraphQLEndpoint(host, ""); got != want {
+			t.Errorf("%q: %s", host, got)
+		}
+	}
+	if GraphQLEndpoint("github.com", "http://x/graphql") != "http://x/graphql" {
+		t.Error("override ignored")
+	}
+}
+
+type gql struct {
+	Query     string         `json:"query"`
+	Variables map[string]any `json:"variables"`
+}
+
+func server(t *testing.T, handle func(q gql) string) *Client {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "bearer tok" {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		raw, _ := io.ReadAll(r.Body)
+		var q gql
+		_ = json.Unmarshal(raw, &q)
+		_, _ = w.Write([]byte(handle(q)))
+	}))
+	t.Cleanup(srv.Close)
+	return NewClient(srv.URL, "tok", "test")
+}
+
+func TestProject(t *testing.T) {
+	c := server(t, func(q gql) string {
+		if q.Variables["owner"] != "acme" || q.Variables["field"] != "Status" {
+			t.Errorf("vars = %v", q.Variables)
+		}
+		return `{"data":{"repositoryOwner":{"__typename":"User","projectV2":{"id":"PVT","title":"Board","url":"u","number":2,"closed":false,
+			"field":{"__typename":"ProjectV2SingleSelectField","id":"F","name":"Status","options":[{"id":"1","name":"Ready"},{"id":"2","name":"Done"}]}}}}}`
+	})
+	p, err := c.Project(context.Background(), "github.com", "acme", 2, "Status")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.ID != "PVT" || p.StatusField.ID != "F" || len(p.StatusField.Options) != 2 {
+		t.Fatalf("project = %+v", p)
+	}
+	if id, ok := p.StatusField.OptionID("Done"); !ok || id != "2" {
+		t.Error("OptionID failed")
+	}
+}
+
+func TestProjectErrors(t *testing.T) {
+	c := server(t, func(gql) string {
+		return `{"data":{"repositoryOwner":{"__typename":"Organization","projectV2":null}},"errors":[{"type":"NOT_FOUND","message":"Could not resolve to a ProjectV2 with the number 9."}]}`
+	})
+	_, err := c.Project(context.Background(), "github.com", "acme", 9, "Status")
+	if err == nil || !strings.Contains(err.Error(), "project` scope") {
+		t.Fatalf("got %v", err)
+	}
+	c = server(t, func(gql) string {
+		return `{"data":{"repositoryOwner":{"__typename":"Organization","projectV2":{"id":"P","title":"B","field":{"__typename":"ProjectV2Field","id":"F","name":"Status"}}}}}`
+	})
+	if _, err := c.Project(context.Background(), "github.com", "acme", 1, "Status"); err == nil || !strings.Contains(err.Error(), "single-select") {
+		t.Fatalf("got %v", err)
+	}
+	bad := NewClient(c.endpoint, "wrong", "test")
+	if _, err := bad.Project(context.Background(), "github.com", "acme", 1, "Status"); err == nil || !strings.Contains(err.Error(), "401") {
+		t.Fatalf("got %v", err)
+	}
+}
+
+func TestItemsPaginationAndPartialErrors(t *testing.T) {
+	page := 0
+	c := server(t, func(q gql) string {
+		page++
+		if page == 1 {
+			if q.Variables["cursor"] != nil {
+				t.Errorf("first page must have no cursor")
+			}
+			return `{"data":{"node":{"items":{"pageInfo":{"hasNextPage":true,"endCursor":"c1"},"nodes":[
+				{"id":"i1","isArchived":false,"fieldValueByName":{"__typename":"ProjectV2ItemFieldSingleSelectValue","name":"Ready"},
+				 "content":{"__typename":"Issue","id":"I1","number":1,"title":"One","url":"u1","state":"OPEN","author":{"login":"bob"},
+				   "repository":{"nameWithOwner":"acme/app","name":"app","owner":{"login":"acme"}},
+				   "labels":{"nodes":[{"name":"bug"}]},"assignees":{"nodes":[{"login":"amy"}]}}},
+				{"id":"i2","isArchived":false,"fieldValueByName":null,"content":{"__typename":"PullRequest"}}]}}}}`
+		}
+		if q.Variables["cursor"] != "c1" {
+			t.Errorf("cursor = %v", q.Variables["cursor"])
+		}
+		return `{"data":{"node":{"items":{"pageInfo":{"hasNextPage":false,"endCursor":""},"nodes":[
+			{"id":"i3","isArchived":false,"fieldValueByName":{"name":"Done"},"content":null}]}}},
+			"errors":[{"type":"FORBIDDEN","message":"Resource not accessible","path":["node","items","nodes",0,"content"]}]}`
+	})
+	items, err := c.Items(context.Background(), &Project{ID: "PVT", StatusField: Field{Name: "Status"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 3 {
+		t.Fatalf("items = %+v", items)
+	}
+	is := items[0].Issue
+	if items[0].Status != "Ready" || is == nil || is.Ref() != "acme/app#1" || !is.HasLabel("BUG") || is.Author != "bob" || is.Assignees[0] != "amy" {
+		t.Errorf("item 0 = %+v %+v", items[0], is)
+	}
+	if items[1].Issue != nil || items[2].Issue != nil || items[2].Status != "Done" {
+		t.Errorf("non-issue items wrong: %+v %+v", items[1], items[2])
+	}
+}
+
+func TestItemsFatalError(t *testing.T) {
+	c := server(t, func(gql) string {
+		return `{"data":null,"errors":[{"type":"RATE_LIMITED","message":"API rate limit exceeded"}]}`
+	})
+	if _, err := c.Items(context.Background(), &Project{ID: "PVT"}); err == nil || !strings.Contains(err.Error(), "rate limit") {
+		t.Fatalf("got %v", err)
+	}
+}
+
+func TestSetStatusAndBody(t *testing.T) {
+	c := server(t, func(q gql) string {
+		if strings.Contains(q.Query, "updateProjectV2ItemFieldValue") {
+			if q.Variables["project"] != "PVT" || q.Variables["item"] != "i1" || q.Variables["field"] != "F" || q.Variables["option"] != "o" {
+				t.Errorf("vars = %v", q.Variables)
+			}
+			return `{"data":{"updateProjectV2ItemFieldValue":{"projectV2Item":{"id":"i1"}}}}`
+		}
+		return `{"data":{"node":{"body":"hello"}}}`
+	})
+	p := &Project{ID: "PVT", StatusField: Field{ID: "F"}}
+	if err := c.SetStatus(context.Background(), p, "i1", "o"); err != nil {
+		t.Fatal(err)
+	}
+	body, err := c.IssueBody(context.Background(), "I1")
+	if err != nil || body != "hello" {
+		t.Fatalf("body = %q, %v", body, err)
+	}
+}
+
+func TestResolveTokenFromEnv(t *testing.T) {
+	t.Setenv("MY_TOKEN", "abc")
+	tok, err := ResolveToken(context.Background(), "github.com", "MY_TOKEN")
+	if err != nil || tok != "abc" {
+		t.Fatalf("got %q %v", tok, err)
+	}
+}
