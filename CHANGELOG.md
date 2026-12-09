@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.2](https://github.com/u-nik/t3-code-agentic-worker/compare/v0.2.1...v0.2.2) (2026-12-09)
+
+
+### Bug Fixes
+
+* stop on configuration errors instead of retrying every poll ([1dc7703](https://github.com/u-nik/t3-code-agentic-worker/commit/1dc7703a377c32b3eaa937fceaac5753ceac7b54))
+
 ## [0.2.1](https://github.com/u-nik/t3-code-agentic-worker/compare/v0.2.0...v0.2.1) (2026-12-09)
 
 
