@@ -19,7 +19,16 @@
 
 ## Install
 
-Download an archive for your platform from the [releases](https://github.com/u-nik/t3-code-agentic-worker/releases) and put `t3aw` on your `PATH`, or install it with Go:
+With [Homebrew](https://brew.sh) (macOS and Linux):
+
+```sh
+brew install u-nik/tap/t3aw
+brew upgrade t3aw          # later, for new versions
+```
+
+The binaries are not notarized by Apple, so the cask removes the macOS quarantine flag from `t3aw` after installing it.
+
+Or download an archive for your platform (macOS, Linux, Windows) from the [releases](https://github.com/u-nik/t3-code-agentic-worker/releases) and put `t3aw` on your `PATH`, or install it with Go:
 
 ```sh
 go install github.com/u-nik/t3-code-agentic-worker/cmd/t3aw@latest
@@ -214,7 +223,7 @@ golangci-lint run
 goreleaser build --snapshot --clean
 ```
 
-Releases follow [semantic versioning](https://semver.org) and are automated with [release-please](https://github.com/googleapis/release-please): use [Conventional Commits](https://www.conventionalcommits.org) (`feat:`, `fix:`, `feat!:` …). release-please keeps a release pull request with the changelog open; merging it tags `vX.Y.Z`, and [GoReleaser](https://goreleaser.com) attaches the binaries for all platforms to the release.
+Releases follow [semantic versioning](https://semver.org) and are automated with [release-please](https://github.com/googleapis/release-please): use [Conventional Commits](https://www.conventionalcommits.org) (`feat:`, `fix:`, `feat!:` …). release-please keeps a release pull request with the changelog open; merging it tags `vX.Y.Z`, and [GoReleaser](https://goreleaser.com) attaches the binaries for all platforms to the release and updates the Homebrew cask in [u-nik/homebrew-tap](https://github.com/u-nik/homebrew-tap) (via the deploy key in the `HOMEBREW_TAP_SSH_KEY` secret).
 
 ## License
 

@@ -34,6 +34,35 @@ checksum:
 snapshot:
   version_template: "{{ incpatch .Version }}-next"
 
+# Homebrew: `brew install u-nik/tap/t3aw`. GoReleaser pushes the cask to
+# github.com/u-nik/homebrew-tap with a deploy key (secret HOMEBREW_TAP_SSH_KEY).
+homebrew_casks:
+  - name: t3aw
+    ids: [t3aw]
+    binaries: [t3aw]
+    homepage: https://github.com/u-nik/t3-code-agentic-worker
+    description: Start T3 Code sessions for GitHub Project issues in a given status
+    generate_completions_from_executable:
+      shell_parameter_format: cobra
+      shells: [bash, zsh, fish]
+    # The binaries are not notarized by Apple. Without this, macOS refuses to
+    # run the quarantined download.
+    hooks:
+      post:
+        install_steps: |
+          on_macos do
+            run "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "{{ .StagedPath }}/t3aw"]
+          end
+    commit_msg_template: "t3aw {{ .Tag }}"
+    skip_upload: auto
+    repository:
+      owner: u-nik
+      name: homebrew-tap
+      branch: main
+      git:
+        url: git@github.com:u-nik/homebrew-tap.git
+        private_key: "{{ .Env.HOMEBREW_TAP_SSH_KEY }}"
+
 # release-please creates the GitHub release and its notes; GoReleaser only
 # uploads the artifacts to it.
 changelog:
