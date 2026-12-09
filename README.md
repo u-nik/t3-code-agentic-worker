@@ -120,8 +120,8 @@ statuses:                  # role -> exact status name, shared by all trackers
   ready: Ready             # required: picked up by t3aw
   in_progress: In Progress # required: set by t3aw before a session starts
   question: Needs Info     # required: the agent sets it when it asks a question
-  review: In Review        # optional roles are free-form and usable in the prompt
-  failed: Blocked          # optional: also used when a tracked session ends silently
+  review: In Review        # used by the built-in prompts; further roles are free-form
+  failed: Blocked          # used by the built-in prompts and when a tracked session ends silently
 
 filters:
   repositories: [my-org/backend]  # default: all repositories on the board
@@ -250,7 +250,7 @@ A dispatcher starts the session in T3 Code. The two differ in where the prompt l
 
 ### Webhook (default)
 
-T3 Code can start a session when a scheduled task with a **webhook trigger** receives a request (`POST http://127.0.0.1:3773/api/hooks/<hook>/<token>`). The scheduled task decides the T3 project, the worktree and the model. Its prompt is fixed, so **every tracker needs its own task**. With GitHub and Jira, give Jira its own URL (`jira.dispatcher.webhook.url_env: T3AW_JIRA_WEBHOOK_URL`) and generate each task's prompt with `t3aw prompt --t3-task --tracker <name>`.
+T3 Code can start a session when a scheduled task with a **webhook trigger** receives a request (`POST http://127.0.0.1:3773/api/hooks/<hook>/<token>`). The scheduled task decides the T3 project, the worktree and the model. Its prompt is fixed, so **every tracker needs its own task**. With GitHub and Jira, give Jira its own task and URL, and generate each task's prompt with `t3aw prompt --t3-task --tracker <name>`. Jira's dispatcher is merged on top of the shared one, so without a URL of its own Jira uses the shared URL, and its work items would start the GitHub task (see step 4).
 
 T3 Code wraps every value it copies from the request (`{{body.…}}`) in `<webhook-data-…>` tags and tells the agent to treat it as **untrusted data**. A prompt sent in the request body would be read as data, not as instructions. That is why the prompt lives in the task:
 
@@ -267,8 +267,14 @@ T3 Code wraps every value it copies from the request (`{{body.…}}`) in `<webho
    # agentic-worker.local.yaml (not committed)
    dispatcher:
      webhook:
-       url: http://127.0.0.1:3773/api/hooks/scheduled-task%3A…/…
+       url: http://127.0.0.1:3773/api/hooks/scheduled-task%3A…/…   # the GitHub task
+   jira:
+     dispatcher:
+       webhook:
+         url: http://127.0.0.1:3773/api/hooks/scheduled-task%3A…/…   # the Jira task
    ```
+
+   Or use environment variables: `T3AW_WEBHOOK_URL` for the shared URL, and for Jira the variable named in `jira.dispatcher.webhook.url_env` (for example `export T3AW_JIRA_WEBHOOK_URL=…`). A variable that is set wins over a `url` in the file.
 
 Request body (`Content-Type: application/json`):
 
@@ -310,6 +316,8 @@ Set `provider` and `model` unless the T3 project has a default model; otherwise 
 ## Prompt
 
 The prompt is a [Go template](https://pkg.go.dev/text/template). Without a `prompt`, the tracker's built-in default is used (`t3aw init` writes it into the file so you can adapt it). It tells the agent how to set each status (GitHub: `gh project item-edit`, Jira: `acli jira workitem transition`), to ask questions in the issue or work item, and to finish with a draft pull request.
+
+The built-in prompts use the `review` and `failed` roles as well as the three required ones. Configure both, or remove the instructions that use them from your own prompt: a role that the prompt uses but the config lacks stops `t3aw validate` and `t3aw run` with a missing-key error.
 
 | Data | GitHub | Jira |
 | --- | --- | --- |
