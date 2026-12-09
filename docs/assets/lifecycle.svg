@@ -27,12 +27,12 @@
 <path d="M708,184H852V188H856V192H860V232H856V236H852V240H708V236H704V232H700V192H704V188H708Z" fill="#1c2135" stroke="#8fe388" stroke-width="2"/>
 <rect x="714" y="199" width="10" height="10" fill="#8fe388"/>
 <text x="732" y="209" font-size="15" fill="#eef1f7" font-weight="700">In Review</text>
-<text x="732" y="228" font-size="13" fill="#a3abc2">review</text>
+<text x="732" y="228" font-size="12" fill="#a3abc2">review, optional</text>
 <path d="M712,284H856V288H860V292H864V332H860V336H856V340H712V336H708V332H704V292H708V288H712Z" fill="#0b0d16"/>
 <path d="M708,280H852V284H856V288H860V328H856V332H852V336H708V332H704V328H700V288H704V284H708Z" fill="#1c2135" stroke="#ff7a8a" stroke-width="2"/>
 <rect x="714" y="295" width="10" height="10" fill="#ff7a8a"/>
 <text x="732" y="305" font-size="15" fill="#eef1f7" font-weight="700">Blocked</text>
-<text x="732" y="324" font-size="13" fill="#a3abc2">failed</text>
+<text x="732" y="324" font-size="12" fill="#a3abc2">failed, optional</text>
 <polyline points="170,212 296,212" fill="none" stroke="#ffb52e" stroke-width="2"/>
 <path d="M296,211H292V209H288V207H284V217H288V215H292V213H296Z" fill="#ffb52e"/>
 <text x="225" y="203" font-size="13" fill="#ffb52e" text-anchor="middle">claims</text>

@@ -350,7 +350,7 @@ def overview_svg():
     b += text(730, 226, "same machine", size=13, fill=MUTED)
     b += box(716, 272, 176, 76, stroke=CYAN, fill="#1a2a3a")
     b += text(730, 298, "agent session", size=15, bold=True)
-    b += text(730, 318, "own worktree", size=13, fill=MUTED)
+    b += text(730, 318, "worktree if set up", size=13, fill=MUTED)
     b += text(730, 336, "→ draft PR", size=13, fill=MUTED)
     # bus from both entry points into the session
     b += arrow([(892, 134), (914, 134), (914, 312), (892, 312)], MUTED)
@@ -381,11 +381,11 @@ def overview_svg():
     )
 
 
-def status_box(x, y, name, role, color, w=160):
+def status_box(x, y, name, role, color, w=160, role_size=13):
     out = box(x, y, w, 56, stroke=color)
     out += [f'<rect x="{x + 14}" y="{y + 15}" width="10" height="10" fill="{color}"/>']
     out += text(x + 32, y + 25, name, size=15, bold=True)
-    out += text(x + 32, y + 44, role, size=13, fill=MUTED)
+    out += text(x + 32, y + 44, role, size=role_size, fill=MUTED)
     return out
 
 
@@ -400,8 +400,8 @@ def lifecycle_svg():
     b += status_box(40, 184, "Ready", "ready", BLUE, w=130)
     b += status_box(296, 184, "In Progress", "in_progress", AMBER, w=164)
     b += status_box(700, 88, "Needs Info", "question", VIOLET)
-    b += status_box(700, 184, "In Review", "review", GREEN)
-    b += status_box(700, 280, "Blocked", "failed", RED)
+    b += status_box(700, 184, "In Review", "review, optional", GREEN, role_size=12)
+    b += status_box(700, 280, "Blocked", "failed, optional", RED, role_size=12)
 
     # Ready -> In Progress
     b += arrow([(170, 212), (296, 212)], AMBER)
@@ -533,7 +533,7 @@ def dispatchers_svg():
     b += text(760, 312, "T3 thread", size=16, bold=True)
     b += text(760, 334, "one per issue", size=13, fill=MUTED)
     b += arrow([(836, 356), (836, 404), (100, 404), (100, 356)], TEXT)
-    b += text(468, 396, "thread show: ended, still In Progress? → failed, slot freed", size=12, fill=TEXT, anchor="middle")
+    b += text(468, 396, "thread show: ended, still In Progress? → slot freed, failed if set", size=12, fill=TEXT, anchor="middle")
     return svg(
         w,
         h,
