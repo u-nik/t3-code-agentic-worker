@@ -46,9 +46,11 @@ homebrew_casks:
       shell_parameter_format: cobra
       shells: [bash, zsh, fish]
     # The binaries are not notarized by Apple. Without this, macOS refuses to
-    # run the quarantined download.
+    # run the quarantined download. It must run before install (preflight):
+    # Homebrew runs `t3aw completion <shell>` while installing, and Gatekeeper
+    # kills the binary if it is still quarantined.
     hooks:
-      post:
+      pre:
         install_steps: |
           on_macos do
             run "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "{{ .StagedPath }}/t3aw"]
