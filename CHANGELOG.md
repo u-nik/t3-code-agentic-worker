@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.2.1](https://github.com/u-nik/t3-code-agentic-worker/compare/v0.2.0...v0.2.1) (2026-12-09)
+
+
+### Bug Fixes
+
+* **brew:** remove the macOS quarantine flag before generating completions ([c691b19](https://github.com/u-nik/t3-code-agentic-worker/commit/c691b192679cc6c6b7dfb667d97e308460dd5d30))
+
 ## [0.2.0](https://github.com/u-nik/t3-code-agentic-worker/compare/v0.1.0...v0.2.0) (2026-12-09)
 
 
