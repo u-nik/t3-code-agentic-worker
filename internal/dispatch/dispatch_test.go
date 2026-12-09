@@ -7,6 +7,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -190,5 +192,31 @@ func TestCLISessionState(t *testing.T) {
 		if !reflect.DeepEqual(calls[0].args, want) {
 			t.Errorf("args = %v", calls[0].args)
 		}
+	}
+}
+
+func TestResolveCommand(t *testing.T) {
+	home := t.TempDir()
+	empty := t.TempDir()
+	t.Setenv("PATH", empty)
+	t.Setenv("HOME", empty)
+	t.Setenv("USERPROFILE", empty)
+	t.Setenv("T3CODE_HOME", home)
+	if _, err := ResolveCommand("t3"); err == nil {
+		t.Fatal("expected error when t3 is nowhere")
+	}
+	if err := os.MkdirAll(filepath.Join(home, "bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	launcher := filepath.Join(home, "bin", "t3")
+	if err := os.WriteFile(launcher, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	got, err := ResolveCommand("t3")
+	if err != nil || got != launcher {
+		t.Fatalf("got %q, %v", got, err)
+	}
+	if _, err := ResolveCommand("definitely-not-a-command-t3aw"); err == nil {
+		t.Error("unknown command must fail")
 	}
 }

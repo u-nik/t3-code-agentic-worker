@@ -123,14 +123,21 @@ T3 Code can start a session when a scheduled task with a **webhook trigger** rec
 
 T3 Code wraps every value it copies from the request (`{{body.…}}`) in `<webhook-data-…>` tags and tells the agent to treat it as **untrusted data**. A prompt sent in the request body would therefore be read as data, not as instructions. That is why the prompt lives in the task:
 
-1. Create the scheduled task in T3 Code (Settings → Scheduled tasks, trigger "Webhook") for the repository's project, usually with a new worktree per run.
+1. Create the scheduled task in T3 Code (Settings → Scheduled tasks, trigger "Webhook") for the repository's project, with a new worktree per run so that parallel sessions do not share a checkout. You can also ask an agent in T3 Code to create it.
 2. Generate its prompt from your config and paste it in:
    ```sh
    t3aw prompt --t3-task | pbcopy
    ```
    Your instructions and status names are rendered as plain text. Only issue fields become placeholders such as `{{body.issue.number}}`, which T3 Code fills in (as untrusted data) per request. Run it again whenever you change the prompt.
 3. Optional but recommended: deduplicate with replay key `{{body.dispatch_id}}`, and sign requests: set `T3AW_WEBHOOK_SECRET` and configure the task with header `X-T3AW-Signature-256`, encoding `hex`, prefix `sha256=`.
-4. Hand the URL to `t3aw`, e.g. in `agentic-worker.local.yaml` or as `T3AW_WEBHOOK_URL`.
+4. Hand the URL to `t3aw`, e.g. in `agentic-worker.local.yaml` or as `T3AW_WEBHOOK_URL`. T3 Code shows it in the task's settings. Locally it has the form `http://127.0.0.1:3773/api/hooks/<url-encoded task id>/<token>`; with T3 Connect you can also use the relay URL.
+
+   ```yaml
+   # agentic-worker.local.yaml (not committed)
+   dispatcher:
+     webhook:
+       url: http://127.0.0.1:3773/api/hooks/scheduled-task%3A…/…
+   ```
 
 Request body (`Content-Type: application/json`):
 
@@ -162,7 +169,7 @@ With `type: cli`, `t3aw` runs
 t3 thread start --json [--title …] [--provider … --model … --option k=v] [--worktree <ref> [--branch …]] <project> -
 ```
 
-and passes the rendered prompt on stdin, so the prompt is a normal, trusted user message. `t3aw` also polls the thread with `t3 thread show --json` and frees the slot when it ends. This requires T3 Code to run on the same machine as `t3aw`.
+and passes the rendered prompt on stdin, so the prompt is a normal, trusted user message. If `t3` is not on your `PATH`, `t3aw` falls back to T3 Code's launcher in `~/.t3/bin` (or `$T3CODE_HOME/bin`). `t3aw` also polls the thread with `t3 thread show --json` and frees the slot when it ends. This requires T3 Code to run on the same machine as `t3aw`.
 
 ## Prompt
 

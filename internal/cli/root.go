@@ -130,8 +130,12 @@ func newDispatcher(cfg *config.Config, ua string) (dispatch.Dispatcher, error) {
 	switch cfg.Dispatcher.Type {
 	case config.DispatcherCLI:
 		c := cfg.Dispatcher.CLI
+		command, err := dispatch.ResolveCommand(c.Command)
+		if err != nil {
+			return nil, err
+		}
 		return dispatch.NewCLI(dispatch.CLI{
-			Command:  c.Command,
+			Command:  command,
 			BaseDir:  c.BaseDir,
 			Project:  cfg.CLIProject(),
 			Provider: c.Provider,

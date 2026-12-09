@@ -5,7 +5,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"sort"
 	"strings"
 	"time"
@@ -37,6 +39,33 @@ func NewCLI(c CLI) *CLI {
 
 // Name implements Dispatcher.
 func (c *CLI) Name() string { return "cli" }
+
+// ResolveCommand finds the t3 executable. A bare "t3" that is not on PATH
+// falls back to T3 Code's default launcher location (~/.t3/bin/t3, or
+// $T3CODE_HOME/bin/t3).
+func ResolveCommand(command string) (string, error) {
+	if p, err := exec.LookPath(command); err == nil {
+		return p, nil
+	}
+	if command == "t3" {
+		var dirs []string
+		if h := os.Getenv("T3CODE_HOME"); h != "" {
+			dirs = append(dirs, filepath.Join(h, "bin"))
+		}
+		if home, err := os.UserHomeDir(); err == nil {
+			dirs = append(dirs, filepath.Join(home, ".t3", "bin"))
+		}
+		for _, d := range dirs {
+			for _, name := range []string{"t3", "t3.cmd", "t3.exe"} {
+				p := filepath.Join(d, name)
+				if st, err := os.Stat(p); err == nil && !st.IsDir() {
+					return p, nil
+				}
+			}
+		}
+	}
+	return "", fmt.Errorf("%q not found on PATH or in ~/.t3/bin; set dispatcher.cli.command to the full path of the t3 CLI", command)
+}
 
 // StartArgs returns the arguments for `t3 thread start`.
 func (c *CLI) StartArgs(req Request) []string {
