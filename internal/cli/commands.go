@@ -8,6 +8,8 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"text/tabwriter"
@@ -16,8 +18,8 @@ import (
 
 	"github.com/u-nik/t3-code-agentic-worker/internal/config"
 	"github.com/u-nik/t3-code-agentic-worker/internal/dispatch"
-	"github.com/u-nik/t3-code-agentic-worker/internal/github"
 	"github.com/u-nik/t3-code-agentic-worker/internal/prompt"
+	"github.com/u-nik/t3-code-agentic-worker/internal/tracker"
 	"github.com/u-nik/t3-code-agentic-worker/internal/worker"
 )
 
@@ -26,13 +28,15 @@ func newRunCmd(g *globals) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:     "run",
 		Aliases: []string{"watch"},
-		Short:   "Watch the project and start sessions for ready issues",
-		Long: `Watch the GitHub project and start a T3 Code session for each issue in the
-"ready" status, keeping at most "concurrency" sessions running.
+		Short:   "Watch the trackers and start sessions for ready work items",
+		Long: `Watch the configured trackers (GitHub, Jira) and start a T3 Code session for
+each work item in the "ready" status, keeping at most "concurrency" sessions
+running. With several trackers the slots are shared and the trackers take
+turns; --tracker limits the run to some of them.
 
-For every issue it starts, t3aw first sets the status to "in_progress" and then
-calls the dispatcher. A slot is freed when the issue leaves "in_progress"
-(e.g. the agent moved it to "question" or "review"), when the issue is closed,
+For every work item it starts, t3aw first sets the status to "in_progress" and
+then calls the dispatcher. A slot is freed when the item leaves "in_progress"
+(e.g. the agent moved it to "question" or "review"), when it is closed or done,
 or (cli dispatcher) when the T3 Code thread has ended.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -66,14 +70,14 @@ or (cli dispatcher) when the T3 Code thread has ended.`,
 		},
 	}
 	cmd.Flags().BoolVar(&once, "once", false, "run a single poll cycle and exit")
-	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "log which issues would be started without changing anything")
+	cmd.Flags().BoolVar(&dryRun, "dry-run", false, "log which work items would be started without changing anything")
 	return cmd
 }
 
 func newValidateCmd(g *globals) *cobra.Command {
 	return &cobra.Command{
 		Use:   "validate",
-		Short: "Check the configuration against GitHub and the dispatcher settings",
+		Short: "Check the configuration against the trackers and the dispatcher settings",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			out := cmd.OutOrStdout()
@@ -89,63 +93,82 @@ func newValidateCmd(g *globals) *cobra.Command {
 			if e.cfg.LocalPath != "" {
 				fmt.Fprintf(out, "local:       %s\n", e.cfg.LocalPath)
 			}
-			fmt.Fprintf(out, "project:     %s (%s)\n", e.project.Title, e.project.URL)
-			if e.project.Closed {
-				fmt.Fprintln(out, "warning:     the project is closed")
-			}
-			st, err := worker.Statuses(e.cfg, e.project)
+			w, err := g.newWorker(e, false, false)
 			if err != nil {
 				return err
 			}
-			fmt.Fprintf(out, "field:       %s (options: %s)\n", e.project.StatusField.Name, strings.Join(st.All, ", "))
-			tw := tabwriter.NewWriter(out, 0, 2, 2, ' ', 0)
-			fmt.Fprintln(tw, "statuses:")
-			for _, role := range e.cfg.RoleNames() {
-				fmt.Fprintf(tw, "  %s\t%s\n", role, st.Names[role])
-			}
-			_ = tw.Flush()
-			if _, ok := st.Names[config.RoleFailed]; !ok {
-				fmt.Fprintln(out, "note:        no \"failed\" status configured; ended sessions are only released")
-			}
-			sample := prompt.Sample(e.project, st, g.workerInfo())
-			if _, err := prompt.Render("prompt", e.cfg.Prompt, sample); err != nil {
-				return err
-			}
-			if _, err := prompt.Render("resume_prompt", e.cfg.ResumePrompt, sample); err != nil {
-				return err
-			}
-			fmt.Fprintln(out, "prompt:      ok")
-			disp, err := newDispatcher(e.cfg, g.userAgent())
-			if err != nil {
-				return err
-			}
-			switch d := disp.(type) {
-			case *dispatch.Webhook:
-				signed := "unsigned"
-				if d.Secret != "" {
-					signed = "signed via " + d.SignatureHeader
-				}
-				fmt.Fprintf(out, "dispatcher:  webhook %s (%s)\n", dispatch.Redact(d.URL), signed)
-			case *dispatch.CLI:
-				fmt.Fprintf(out, "dispatcher:  cli %s thread start … %s\n", d.Command, d.Project)
-				if d.Model == "" {
-					fmt.Fprintln(out, "note:        no dispatcher.cli.provider/model set: the T3 project needs a default model, otherwise starting a session fails")
-				}
-				if d.Worktree == "" {
-					fmt.Fprintln(out, "note:        no dispatcher.cli.worktree set: sessions run directly in the project folder")
+			for _, src := range w.Sources {
+				if err := validateSource(out, g, e, src); err != nil {
+					return err
 				}
 			}
-			fmt.Fprintf(out, "concurrency: %d, poll interval %s\n", e.cfg.Concurrency, e.cfg.PollInterval.String())
+			fmt.Fprintf(out, "\nconcurrency: %d (shared by %s), poll interval %s\n", e.cfg.Concurrency, sourceNames(w.Sources), e.cfg.PollInterval.String())
 			fmt.Fprintln(out, "OK")
 			return nil
 		},
 	}
 }
 
+func validateSource(out io.Writer, g *globals, e *env, src *worker.Source) error {
+	p := src.Tracker.Project()
+	st := src.Tracker.Statuses()
+	fmt.Fprintf(out, "\n[%s]\n", src.Name())
+	fmt.Fprintf(out, "project:     %s (%s)\n", p.Title, p.URL)
+	if p.Closed {
+		fmt.Fprintln(out, "warning:     the project is closed")
+	}
+	for _, line := range p.Info {
+		k, v, _ := strings.Cut(line, ": ")
+		fmt.Fprintf(out, "%-12s %s\n", k+":", v)
+	}
+	tw := tabwriter.NewWriter(out, 0, 2, 2, ' ', 0)
+	fmt.Fprintln(tw, "statuses:")
+	for _, role := range src.Settings.RoleNames() {
+		fmt.Fprintf(tw, "  %s\t%s\n", role, st.Names[role])
+	}
+	_ = tw.Flush()
+	if _, ok := st.Names[config.RoleFailed]; !ok {
+		fmt.Fprintln(out, "note:        no \"failed\" status configured; ended sessions are only released")
+	}
+	if src.Settings.Concurrency > 0 {
+		fmt.Fprintf(out, "sessions:    at most %d\n", src.Settings.Concurrency)
+	}
+	fmt.Fprintln(out, "prompt:      ok")
+	disp, err := newDispatcher(e.cfg, src.Settings.Dispatcher, g.userAgent())
+	if err != nil {
+		return fmt.Errorf("%s: %w", src.Name(), err)
+	}
+	switch d := disp.(type) {
+	case *dispatch.Webhook:
+		signed := "unsigned"
+		if d.Secret != "" {
+			signed = "signed via " + d.SignatureHeader
+		}
+		fmt.Fprintf(out, "dispatcher:  webhook %s (%s)\n", dispatch.Redact(d.URL), signed)
+	case *dispatch.CLI:
+		fmt.Fprintf(out, "dispatcher:  cli %s thread start … %s\n", d.Command, d.Project)
+		if d.Model == "" {
+			fmt.Fprintln(out, "note:        no dispatcher.cli.provider/model set: the T3 project needs a default model, otherwise starting a session fails")
+		}
+		if d.Worktree == "" {
+			fmt.Fprintln(out, "note:        no dispatcher.cli.worktree set: sessions run directly in the project folder")
+		}
+	}
+	return nil
+}
+
+func sourceNames(sources []*worker.Source) string {
+	names := make([]string, len(sources))
+	for i, s := range sources {
+		names[i] = s.Name()
+	}
+	return strings.Join(names, ", ")
+}
+
 func newStatusCmd(g *globals) *cobra.Command {
 	return &cobra.Command{
 		Use:   "status",
-		Short: "Show running sessions and the queue of ready issues",
+		Short: "Show running sessions and the queue of ready work items",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			out := cmd.OutOrStdout()
@@ -161,41 +184,51 @@ func newStatusCmd(g *globals) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			items, err := e.client.Items(cmd.Context(), e.project)
-			if err != nil {
-				return err
-			}
-			byID := map[string]github.Item{}
-			counts := map[string]int{}
-			for _, it := range items {
-				byID[it.ID] = it
-				if it.Issue != nil && !it.Archived {
-					counts[it.Status]++
+			var ready [][]tracker.Item
+			statusOf := map[string]string{} // item id -> status
+			for _, src := range w.Sources {
+				items, err := src.Tracker.Items(cmd.Context())
+				if err != nil {
+					return fmt.Errorf("%s: %w", src.Name(), err)
 				}
+				counts := map[string]int{}
+				for _, it := range items {
+					statusOf[it.ID] = it.Status
+					if !it.Removed {
+						counts[it.Status]++
+					}
+				}
+				p := src.Tracker.Project()
+				fmt.Fprintf(out, "[%s] %s (%s)\n", src.Name(), p.Title, p.URL)
+				for _, name := range src.Tracker.Statuses().All {
+					fmt.Fprintf(out, "  %-20s %d\n", name, counts[name])
+				}
+				if src.Settings.Concurrency > 0 {
+					fmt.Fprintf(out, "  sessions: %d of at most %d\n", len(w.Claims(src)), src.Settings.Concurrency)
+				}
+				fmt.Fprintln(out)
+				ready = append(ready, w.Candidates(src, items))
 			}
-			fmt.Fprintf(out, "Project %s (%s)\n\n", e.project.Title, e.project.URL)
-			for _, name := range e.project.StatusField.OptionNames() {
-				fmt.Fprintf(out, "  %-20s %d\n", name, counts[name])
-			}
-			claims := w.State.Claims()
-			fmt.Fprintf(out, "\nSessions started by t3aw: %d of %d\n", len(claims), e.cfg.Concurrency)
+			fmt.Fprintf(out, "Sessions started by t3aw: %d of %d\n", w.Running(), e.cfg.Concurrency)
 			tw := tabwriter.NewWriter(out, 0, 2, 2, ' ', 0)
-			for _, c := range claims {
-				status := "(not on board)"
-				if it, ok := byID[c.ItemID]; ok {
-					status = it.Status
+			for _, src := range w.Sources {
+				for _, c := range w.Claims(src) {
+					status, ok := statusOf[c.ItemID]
+					if !ok {
+						status = "(not on board)"
+					}
+					fmt.Fprintf(tw, "  %s\t%s\t%s\tsince %s\n", c.IssueRef, status, c.SessionID, c.ClaimedAt.Local().Format("2006-01-02 15:04"))
 				}
-				fmt.Fprintf(tw, "  %s\t%s\t%s\tsince %s\n", c.IssueRef, status, c.SessionID, c.ClaimedAt.Local().Format("2006-01-02 15:04"))
 			}
 			_ = tw.Flush()
-			ready := w.Candidates(items)
-			fmt.Fprintf(out, "\nReady queue: %d\n", len(ready))
-			for i, it := range ready {
+			queue := interleave(ready)
+			fmt.Fprintf(out, "\nReady queue: %d\n", len(queue))
+			for i, it := range queue {
 				if i == 10 {
-					fmt.Fprintf(out, "  … and %d more\n", len(ready)-10)
+					fmt.Fprintf(out, "  … and %d more\n", len(queue)-10)
 					break
 				}
-				fmt.Fprintf(out, "  %s  %s\n", it.Issue.Ref(), it.Issue.Title)
+				fmt.Fprintf(out, "  %s  %s\n", it.Ref, it.Title)
 			}
 			fmt.Fprintf(out, "\nState file: %s\n", w.State.Path())
 			return nil
@@ -203,28 +236,71 @@ func newStatusCmd(g *globals) *cobra.Command {
 	}
 }
 
-func newInitCmd() *cobra.Command {
+// interleave merges the ready queues of several trackers in the order the
+// worker takes turns between them.
+func interleave(lists [][]tracker.Item) []tracker.Item {
+	var out []tracker.Item
+	for i := 0; ; i++ {
+		added := false
+		for _, l := range lists {
+			if i < len(l) {
+				out = append(out, l[i])
+				added = true
+			}
+		}
+		if !added {
+			return out
+		}
+	}
+}
+
+func newInitCmd(g *globals) *cobra.Command {
 	var force bool
 	cmd := &cobra.Command{
 		Use:   "init [dir]",
 		Short: "Create an example agentic-worker.yaml",
-		Args:  cobra.MaximumNArgs(1),
+		Long: `Create an example agentic-worker.yaml with the built-in prompts.
+
+  t3aw init                                  for a GitHub project
+  t3aw init --tracker jira                   for a Jira project
+  t3aw init --tracker github --tracker jira  for both`,
+		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			dir := "."
 			if len(args) == 1 {
 				dir = args[0]
 			}
+			trackers := []string{config.TrackerGitHub}
+			if len(g.trackers) > 0 {
+				trackers = nil
+				for _, t := range g.trackers {
+					name := strings.ToLower(strings.TrimSpace(t))
+					if !slices.Contains(config.TrackerNames, name) {
+						return fmt.Errorf("--tracker %s: unknown tracker (supported: %s)", t, strings.Join(config.TrackerNames, ", "))
+					}
+					trackers = append(trackers, name)
+				}
+			}
 			path := filepath.Join(dir, config.FileName)
 			if _, err := os.Stat(path); err == nil && !force {
 				return fmt.Errorf("%s already exists (use --force to overwrite)", path)
 			}
-			if err := os.WriteFile(path, []byte(config.Example()), 0o644); err != nil {
+			if err := os.WriteFile(path, []byte(config.Example(trackers...)), 0o644); err != nil {
 				return err
 			}
-			fmt.Fprintf(cmd.OutOrStdout(), "Created %s\n\nNext steps:\n", path)
-			fmt.Fprintln(cmd.OutOrStdout(), "  1. Set github.owner, github.project and the status names.")
-			fmt.Fprintf(cmd.OutOrStdout(), "  2. Add %s to .gitignore and put machine-specific settings there.\n", config.LocalFileName)
-			fmt.Fprintln(cmd.OutOrStdout(), "  3. Run `t3aw validate`, then `t3aw run`.")
+			out := cmd.OutOrStdout()
+			fmt.Fprintf(out, "Created %s\n\nNext steps:\n", path)
+			step := 1
+			if slices.Contains(trackers, config.TrackerGitHub) {
+				fmt.Fprintf(out, "  %d. Set github.owner, github.project and the status names.\n", step)
+				step++
+			}
+			if slices.Contains(trackers, config.TrackerJira) {
+				fmt.Fprintf(out, "  %d. Set jira.project and the status names; log in with `acli jira auth login`.\n", step)
+				step++
+			}
+			fmt.Fprintf(out, "  %d. Add %s to .gitignore and put machine-specific settings there.\n", step, config.LocalFileName)
+			fmt.Fprintf(out, "  %d. Run `t3aw validate`, then `t3aw run`.\n", step+1)
 			return nil
 		},
 	}
@@ -233,19 +309,21 @@ func newInitCmd() *cobra.Command {
 }
 
 func newPromptCmd(g *globals) *cobra.Command {
-	var issue int
+	var issue string
 	var repo string
 	var t3Task, resume bool
 	cmd := &cobra.Command{
 		Use:   "prompt",
-		Short: "Render the prompt for an issue, or the prompt for a T3 Code webhook task",
+		Short: "Render the prompt for a work item, or the prompt for a T3 Code webhook task",
 		Long: `Render the configured prompt.
 
   t3aw prompt --issue 12          the prompt a session for issue #12 would get
+  t3aw prompt --issue TEAM-12     the same for the Jira work item TEAM-12
   t3aw prompt --issue 12 --resume the message its earlier session would get when
                                   #12 comes back to ready (cli dispatcher)
   t3aw prompt --t3-task           a prompt to paste into a T3 Code scheduled task
-                                  with a webhook trigger
+                                  with a webhook trigger (with several trackers,
+                                  pick one with --tracker: each needs its own task)
 
 T3 Code marks every value inserted from a webhook request as untrusted data.
 That is why the webhook dispatcher does not rely on {{body.prompt}}: with
@@ -254,11 +332,11 @@ issue fields become placeholders such as {{body.issue.number}}. Re-run it
 whenever you change the prompt.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			if (issue == 0) == !t3Task {
-				return errors.New("pass either --issue <number> or --t3-task")
+			if (issue == "") == !t3Task {
+				return errors.New("pass either --issue <number|KEY-123> or --t3-task")
 			}
-			if resume && issue == 0 {
-				return errors.New("--resume needs --issue <number>")
+			if resume && issue == "" {
+				return errors.New("--resume needs --issue")
 			}
 			log, err := g.logger(cmd.ErrOrStderr())
 			if err != nil {
@@ -268,55 +346,65 @@ whenever you change the prompt.`,
 			if err != nil {
 				return err
 			}
-			st, err := worker.Statuses(e.cfg, e.project)
+			w, err := g.newWorker(e, false, false)
 			if err != nil {
 				return err
 			}
 			if t3Task {
-				text, err := prompt.Render("prompt", e.cfg.Prompt, prompt.Placeholders(e.project, st, g.workerInfo()))
+				if len(w.Sources) > 1 {
+					return fmt.Errorf("several trackers are configured (%s); each needs its own T3 Code task: pass --tracker", sourceNames(w.Sources))
+				}
+				src := w.Sources[0]
+				text, err := prompt.Render("prompt", src.Settings.Prompt, w.Placeholders(src))
 				if err != nil {
 					return err
 				}
 				_, err = io.WriteString(cmd.OutOrStdout(), text)
 				return err
 			}
-			return renderIssuePrompt(cmd.Context(), cmd.OutOrStdout(), g, e, issue, repo, resume)
+			return renderIssuePrompt(cmd.Context(), cmd.OutOrStdout(), w, issue, repo, resume)
 		},
 	}
-	cmd.Flags().IntVar(&issue, "issue", 0, "issue number on the project board")
-	cmd.Flags().StringVar(&repo, "repo", "", "owner/name, when several repositories on the board have that issue number")
+	cmd.Flags().StringVar(&issue, "issue", "", "issue number (GitHub, or the number in a Jira key) or a Jira key such as TEAM-12")
+	cmd.Flags().StringVar(&repo, "repo", "", "owner/name, when several repositories on the GitHub board have that issue number")
 	cmd.Flags().BoolVar(&t3Task, "t3-task", false, "render the prompt for a T3 Code webhook task")
 	cmd.Flags().BoolVar(&resume, "resume", false, "render the resume prompt instead (with --issue)")
 	return cmd
 }
 
-func renderIssuePrompt(ctx context.Context, out io.Writer, g *globals, e *env, number int, repo string, resume bool) error {
-	w, err := g.newWorker(e, false, false)
-	if err != nil {
-		return err
-	}
-	items, err := e.client.Items(ctx, e.project)
-	if err != nil {
-		return err
-	}
-	var matches []github.Item
-	for _, it := range items {
-		if it.Issue != nil && it.Issue.Number == number && (repo == "" || strings.EqualFold(it.Issue.Repository, repo)) {
-			matches = append(matches, it)
+type match struct {
+	src *worker.Source
+	it  tracker.Item
+}
+
+func renderIssuePrompt(ctx context.Context, out io.Writer, w *worker.Worker, query, repo string, resume bool) error {
+	query = strings.TrimSpace(query)
+	number, numErr := strconv.Atoi(strings.TrimPrefix(query, "#"))
+	var matches []match
+	for _, src := range w.Sources {
+		items, err := src.Tracker.Items(ctx)
+		if err != nil {
+			return fmt.Errorf("%s: %w", src.Name(), err)
+		}
+		for _, it := range items {
+			ok := strings.EqualFold(it.Ref, query) || (numErr == nil && it.Number == number)
+			if ok && (repo == "" || strings.EqualFold(it.Repository, repo)) {
+				matches = append(matches, match{src, it})
+			}
 		}
 	}
 	switch len(matches) {
 	case 0:
-		return fmt.Errorf("issue #%d is not on the project board", number)
+		return fmt.Errorf("%s is not on the board (or not in a watched status)", query)
 	case 1:
 	default:
 		refs := make([]string, len(matches))
 		for i, m := range matches {
-			refs[i] = m.Issue.Ref()
+			refs[i] = m.it.Ref
 		}
-		return fmt.Errorf("issue #%d is ambiguous, pass --repo: %s", number, strings.Join(refs, ", "))
+		return fmt.Errorf("%s is ambiguous, pass --repo, --tracker or the full key: %s", query, strings.Join(refs, ", "))
 	}
-	req, err := w.Request(ctx, matches[0])
+	req, err := w.Request(ctx, matches[0].src, matches[0].it)
 	if err != nil {
 		return err
 	}

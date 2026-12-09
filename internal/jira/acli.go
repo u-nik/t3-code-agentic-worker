@@ -1,0 +1,242 @@
+package jira
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os/exec"
+	"regexp"
+	"strings"
+	"time"
+)
+
+// RunFunc runs a command and returns its standard output. A failing command
+// returns an error that contains its error output.
+type RunFunc func(ctx context.Context, name string, args ...string) ([]byte, error)
+
+// ACLI calls the Atlassian CLI (acli).
+type ACLI struct {
+	Command string
+	Timeout time.Duration
+	Run     RunFunc
+}
+
+// searchFields are the work item fields t3aw reads when it polls.
+var searchFields = []string{"key", "summary", "status", "labels", "assignee", "reporter", "issuetype", "priority"}
+
+// Issue is a Jira work item as acli returns it.
+type Issue struct {
+	ID     string `json:"id"`
+	Key    string `json:"key"`
+	Fields struct {
+		Summary string `json:"summary"`
+		Status  *struct {
+			Name           string `json:"name"`
+			StatusCategory *struct {
+				Key string `json:"key"`
+			} `json:"statusCategory"`
+		} `json:"status"`
+		Labels    []string `json:"labels"`
+		Assignee  *user    `json:"assignee"`
+		Reporter  *user    `json:"reporter"`
+		IssueType *named   `json:"issuetype"`
+		Priority  *named   `json:"priority"`
+		// Description is Atlassian Document Format (or plain text).
+		Description json.RawMessage `json:"description"`
+	} `json:"fields"`
+}
+
+type user struct {
+	DisplayName string `json:"displayName"`
+}
+
+type named struct {
+	Name string `json:"name"`
+}
+
+// Status returns the name of the work item's status.
+func (i *Issue) Status() string {
+	if i.Fields.Status == nil {
+		return ""
+	}
+	return i.Fields.Status.Name
+}
+
+// Done reports whether the status belongs to the "done" category.
+func (i *Issue) Done() bool {
+	s := i.Fields.Status
+	return s != nil && s.StatusCategory != nil && strings.EqualFold(s.StatusCategory.Key, "done")
+}
+
+func (u *user) name() string {
+	if u == nil {
+		return ""
+	}
+	return u.DisplayName
+}
+
+func (n *named) name() string {
+	if n == nil {
+		return ""
+	}
+	return n.Name
+}
+
+// ProjectInfo is a Jira project.
+type ProjectInfo struct {
+	ID   string `json:"id"`
+	Key  string `json:"key"`
+	Name string `json:"name"`
+}
+
+func (a *ACLI) acli(ctx context.Context, args ...string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(ctx, a.Timeout)
+	defer cancel()
+	run := a.Run
+	if run == nil {
+		run = runCommand
+	}
+	out, err := run(ctx, a.Command, args...)
+	if err != nil {
+		return nil, fmt.Errorf("acli %s: %w", strings.Join(args[:min(3, len(args))], " "), err)
+	}
+	return out, nil
+}
+
+var siteLine = regexp.MustCompile(`(?m)^\s*Site:\s*(\S+)`)
+
+// Site returns the Jira site acli is logged in to.
+func (a *ACLI) Site(ctx context.Context) (string, error) {
+	out, err := a.acli(ctx, "jira", "auth", "status")
+	if err != nil {
+		return "", fmt.Errorf("%w\nhint: log in with `acli jira auth login`, or set jira.site", err)
+	}
+	m := siteLine.FindSubmatch(out)
+	if m == nil {
+		return "", fmt.Errorf("acli jira auth status: no site in the output; set jira.site: %s", truncate(string(out), 200))
+	}
+	return NormalizeSite(string(m[1])), nil
+}
+
+// NormalizeSite turns "https://acme.atlassian.net/" into "acme.atlassian.net".
+func NormalizeSite(s string) string {
+	s = strings.TrimSpace(s)
+	s = strings.TrimPrefix(strings.TrimPrefix(s, "https://"), "http://")
+	return strings.TrimRight(s, "/")
+}
+
+// Project loads a project by key.
+func (a *ACLI) Project(ctx context.Context, key string) (ProjectInfo, error) {
+	out, err := a.acli(ctx, "jira", "project", "view", "--key", key, "--json")
+	if err != nil {
+		return ProjectInfo{}, err
+	}
+	var p ProjectInfo
+	if err := json.Unmarshal(jsonPart(out), &p); err != nil || p.Key == "" {
+		return ProjectInfo{}, fmt.Errorf("acli jira project view: unexpected output: %s", truncate(string(out), 300))
+	}
+	return p, nil
+}
+
+// Check runs a JQL query and only reports whether Jira accepts it.
+func (a *ACLI) Check(ctx context.Context, jql string) error {
+	_, err := a.acli(ctx, "jira", "workitem", "search", "--jql", jql, "--count")
+	return err
+}
+
+// Search returns all work items that match a JQL query, in its order.
+func (a *ACLI) Search(ctx context.Context, jql string) ([]Issue, error) {
+	out, err := a.acli(ctx, "jira", "workitem", "search", "--jql", jql,
+		"--fields", strings.Join(searchFields, ","), "--paginate", "--json")
+	if err != nil {
+		return nil, err
+	}
+	var issues []Issue
+	if err := json.Unmarshal(jsonPart(out), &issues); err != nil {
+		return nil, fmt.Errorf("acli jira workitem search: unexpected output: %s", truncate(string(out), 300))
+	}
+	return issues, nil
+}
+
+// Description loads the description of a work item as text.
+func (a *ACLI) Description(ctx context.Context, key string) (string, error) {
+	out, err := a.acli(ctx, "jira", "workitem", "view", key, "--fields", "description", "--json")
+	if err != nil {
+		return "", err
+	}
+	var is Issue
+	if err := json.Unmarshal(jsonPart(out), &is); err != nil {
+		return "", fmt.Errorf("acli jira workitem view: unexpected output: %s", truncate(string(out), 300))
+	}
+	return ADFText(is.Fields.Description), nil
+}
+
+// Transition moves a work item to a status. acli exits with 0 even when the
+// transition fails, so the JSON result decides.
+func (a *ACLI) Transition(ctx context.Context, key, status string) error {
+	out, err := a.acli(ctx, "jira", "workitem", "transition", "--key", key, "--status", status, "--yes", "--json")
+	if err != nil {
+		return err
+	}
+	var res struct {
+		Results []struct {
+			Status  string `json:"status"`
+			Message string `json:"message"`
+		} `json:"results"`
+		SuccessCount int `json:"successCount"`
+	}
+	if err := json.Unmarshal(jsonPart(out), &res); err != nil {
+		return fmt.Errorf("acli jira workitem transition: unexpected output: %s", truncate(string(out), 300))
+	}
+	if res.SuccessCount > 0 {
+		return nil
+	}
+	msg := "no result"
+	for _, r := range res.Results {
+		if r.Message != "" {
+			msg = r.Message
+			break
+		}
+	}
+	return fmt.Errorf("could not move %s to %q: %s", key, status, msg)
+}
+
+func runCommand(ctx context.Context, name string, args ...string) ([]byte, error) {
+	cmd := exec.CommandContext(ctx, name, args...)
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return nil, fmt.Errorf("timed out: %w", ctx.Err())
+		}
+		msg := strings.TrimSpace(stderr.String())
+		if msg == "" {
+			msg = strings.TrimSpace(stdout.String())
+		}
+		msg = strings.TrimSpace(strings.TrimPrefix(msg, "✗"))
+		msg = strings.TrimSpace(strings.TrimPrefix(msg, "Error:"))
+		return nil, fmt.Errorf("%w: %s", err, truncate(msg, 500))
+	}
+	return stdout.Bytes(), nil
+}
+
+// jsonPart returns the JSON document in out, skipping anything printed
+// before it.
+func jsonPart(out []byte) []byte {
+	s := bytes.TrimSpace(out)
+	if i := bytes.IndexAny(s, "{["); i > 0 {
+		return s[i:]
+	}
+	return s
+}
+
+func truncate(s string, n int) string {
+	s = strings.TrimSpace(s)
+	if len(s) > n {
+		return s[:n] + "…"
+	}
+	return s
+}

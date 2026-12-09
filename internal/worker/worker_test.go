@@ -15,8 +15,11 @@ import (
 	"github.com/u-nik/t3-code-agentic-worker/internal/config"
 	"github.com/u-nik/t3-code-agentic-worker/internal/dispatch"
 	"github.com/u-nik/t3-code-agentic-worker/internal/github"
+	"github.com/u-nik/t3-code-agentic-worker/internal/jira"
+	"github.com/u-nik/t3-code-agentic-worker/internal/jira/jiratest"
 	"github.com/u-nik/t3-code-agentic-worker/internal/prompt"
 	"github.com/u-nik/t3-code-agentic-worker/internal/state"
+	"github.com/u-nik/t3-code-agentic-worker/internal/tracker"
 )
 
 var optionIDs = map[string]string{"Ready": "o-ready", "In Progress": "o-prog", "Needs Info": "o-q", "In Review": "o-rev", "Blocked": "o-fail", "Backlog": "o-back"}
@@ -30,6 +33,7 @@ func project() *github.Project {
 	return p
 }
 
+// fakeBoard is a GitHub project behind the real GitHub tracker plugin.
 type fakeBoard struct {
 	mu      sync.Mutex
 	items   []github.Item
@@ -40,7 +44,16 @@ type fakeBoard struct {
 func (b *fakeBoard) Items(context.Context, *github.Project) ([]github.Item, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	return append([]github.Item(nil), b.items...), nil
+	out := make([]github.Item, len(b.items))
+	for i, it := range b.items {
+		cp := it
+		if it.Issue != nil {
+			is := *it.Issue
+			cp.Issue = &is
+		}
+		out[i] = cp
+	}
+	return out, nil
 }
 
 func (b *fakeBoard) IssueBody(context.Context, string) (string, error) { return "body", nil }
@@ -76,28 +89,38 @@ func (b *fakeBoard) setStatus(itemID, status string) {
 	}
 }
 
+func (b *fakeBoard) update(f func(items []github.Item) []github.Item) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.items = f(b.items)
+}
+
 type fakeDispatcher struct {
+	mu       sync.Mutex
 	reqs     []dispatch.Request
 	attempts int
-	err      error        // returned for failing issues; default "dispatch failed"
-	fail     map[int]bool // issue number -> fail
+	err      error           // returned for failing items; default "dispatch failed"
+	fail     map[string]bool // item ref -> fail
 	trackOK  bool
 	sessions map[string]dispatch.SessionState
 }
 
 func (d *fakeDispatcher) Name() string { return "fake" }
 
+func ref(req dispatch.Request) string { return req.Data["issue"].(map[string]any)["ref"].(string) }
+
 func (d *fakeDispatcher) Dispatch(_ context.Context, req dispatch.Request) (dispatch.Session, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
 	d.attempts++
-	num := req.Data["issue"].(map[string]any)["number"].(int)
-	if d.fail[num] {
+	if d.fail[ref(req)] {
 		if d.err != nil {
 			return dispatch.Session{}, d.err
 		}
 		return dispatch.Session{}, errors.New("dispatch failed")
 	}
 	d.reqs = append(d.reqs, req)
-	return dispatch.Session{ID: "s-" + req.Data["issue"].(map[string]any)["item_id"].(string), Trackable: d.trackOK}, nil
+	return dispatch.Session{ID: "s-" + ref(req), Trackable: d.trackOK}, nil
 }
 
 type trackingDispatcher struct{ *fakeDispatcher }
@@ -116,33 +139,68 @@ func issue(id string, num int, status string, labels ...string) github.Item {
 	}}
 }
 
-func newWorker(t *testing.T, cfgYAML string, board *fakeBoard, d dispatch.Dispatcher) *Worker {
+func jiraIssue(n int, status string) *jiratest.Issue {
+	return &jiratest.Issue{ID: string(rune('0' + n)), Key: "TEAM-" + string(rune('0'+n)), Summary: "Work item", Status: status}
+}
+
+const baseConfig = `
+statuses: {ready: Ready, in_progress: In Progress, question: Needs Info, review: In Review, failed: Blocked}
+`
+
+// newWorker builds a worker for the trackers present: board (GitHub) and/or
+// jf (Jira). Every tracker uses the dispatcher d.
+func newWorker(t *testing.T, cfgYAML string, board *fakeBoard, jf *jiratest.Fake, d dispatch.Dispatcher) *Worker {
 	t.Helper()
 	dir := t.TempDir()
 	path := filepath.Join(dir, config.FileName)
-	base := `
-github: {owner: acme, project: 1}
-statuses: {ready: Ready, in_progress: In Progress, question: Needs Info, review: In Review, failed: Blocked}
-`
-	if err := writeFile(path, base+cfgYAML); err != nil {
+	sections := ""
+	if board != nil {
+		sections += "github: {owner: acme, project: 1}\n"
+	}
+	if jf != nil && !strings.Contains(cfgYAML, "jira:") {
+		sections += "jira: {project: TEAM}\n"
+	}
+	if err := writeFile(path, sections+baseConfig+cfgYAML); err != nil {
 		t.Fatal(err)
 	}
 	cfg, err := config.Load(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	st, err := state.Open(filepath.Join(dir, "state.json"), "p")
+	st, err := state.Open(filepath.Join(dir, "state.json"), path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	w := &Worker{
-		Config: cfg, Project: project(), Board: board, Dispatcher: d, State: st,
+		Config: cfg, State: st,
 		Log: slog.New(slog.NewTextHandler(io.Discard, nil)), Info: prompt.Worker{Name: "t3aw", Version: "test"},
+	}
+	for _, ts := range cfg.Trackers() {
+		var tr tracker.Tracker
+		switch ts.Name {
+		case config.TrackerGitHub:
+			tr, err = github.NewTracker(board, project(), ts.Statuses)
+		case config.TrackerJira:
+			tr, err = jira.Open(context.Background(), jira.Options{Project: cfg.Jira.Project, OrderBy: cfg.Jira.OrderBy, Statuses: ts.Statuses, Run: jf.Run})
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		w.Sources = append(w.Sources, &Source{Tracker: tr, Settings: ts, Dispatcher: d})
 	}
 	if err := w.Init(); err != nil {
 		t.Fatal(err)
 	}
 	return w
+}
+
+func items(t *testing.T, src *Source) []tracker.Item {
+	t.Helper()
+	its, err := src.Tracker.Items(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return its
 }
 
 func TestConcurrencyAndBoardOrder(t *testing.T) {
@@ -154,7 +212,7 @@ func TestConcurrencyAndBoardOrder(t *testing.T) {
 		issue("e", 5, "In Progress"), // started by a human: does not count
 	}}
 	d := &fakeDispatcher{}
-	w := newWorker(t, "concurrency: 2\n", board, d)
+	w := newWorker(t, "concurrency: 2\n", board, nil, d)
 
 	res, err := w.Tick(context.Background())
 	if err != nil {
@@ -166,7 +224,7 @@ func TestConcurrencyAndBoardOrder(t *testing.T) {
 	if !reflect.DeepEqual(board.sets, []string{"b=In Progress", "c=In Progress"}) {
 		t.Errorf("sets = %v", board.sets)
 	}
-	if !strings.Contains(d.reqs[0].Prompt, "Issue b") || d.reqs[0].Title != "#2 Issue b" {
+	if !strings.Contains(d.reqs[0].Prompt, "Issue b") || d.reqs[0].Title != "#2 Issue b" || d.reqs[0].Data["tracker"] != "github" {
 		t.Errorf("request = %+v", d.reqs[0])
 	}
 
@@ -205,8 +263,9 @@ func TestFilters(t *testing.T) {
 	other.Issue.Repository = "acme/other"
 	board.items = append(board.items, closed, other)
 
-	w := newWorker(t, "concurrency: 5\nfilters: {repositories: [ACME/app], labels: [agent], exclude_labels: [question]}\n", board, &fakeDispatcher{})
-	got := w.Candidates(board.items)
+	w := newWorker(t, "concurrency: 5\nfilters: {repositories: [ACME/app], labels: [agent], exclude_labels: [question]}\n", board, nil, &fakeDispatcher{})
+	src := w.Sources[0]
+	got := w.Candidates(src, items(t, src))
 	if len(got) != 1 || got[0].ID != "b" {
 		t.Fatalf("candidates = %+v", got)
 	}
@@ -214,8 +273,8 @@ func TestFilters(t *testing.T) {
 
 func TestDispatchFailureRevertsStatus(t *testing.T) {
 	board := &fakeBoard{items: []github.Item{issue("a", 1, "Ready"), issue("b", 2, "Ready")}}
-	d := &fakeDispatcher{fail: map[int]bool{1: true}}
-	w := newWorker(t, "concurrency: 1\n", board, d)
+	d := &fakeDispatcher{fail: map[string]bool{"acme/app#1": true}}
+	w := newWorker(t, "concurrency: 1\n", board, nil, d)
 	res, err := w.Tick(context.Background())
 	if err != nil {
 		t.Fatal(err)
@@ -234,7 +293,7 @@ func TestDispatchFailureRevertsStatus(t *testing.T) {
 func TestClaimFailureSkipsIssue(t *testing.T) {
 	board := &fakeBoard{items: []github.Item{issue("a", 1, "Ready")}, failSet: map[string]bool{"a": true}}
 	d := &fakeDispatcher{}
-	w := newWorker(t, "", board, d)
+	w := newWorker(t, "", board, nil, d)
 	res, _ := w.Tick(context.Background())
 	if len(res.Failed) != 1 || len(d.reqs) != 0 || w.State.Len() != 0 {
 		t.Fatalf("res %+v reqs %d", res, len(d.reqs))
@@ -244,11 +303,11 @@ func TestClaimFailureSkipsIssue(t *testing.T) {
 func TestTrackedSessionEnded(t *testing.T) {
 	board := &fakeBoard{items: []github.Item{issue("a", 1, "Ready")}}
 	d := trackingDispatcher{&fakeDispatcher{trackOK: true, sessions: map[string]dispatch.SessionState{}}}
-	w := newWorker(t, "", board, d)
+	w := newWorker(t, "", board, nil, d)
 	if _, err := w.Tick(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	d.sessions["s-a"] = dispatch.SessionState{Status: "completed", Active: false}
+	d.sessions["s-acme/app#1"] = dispatch.SessionState{Status: "completed", Active: false}
 	res, _ := w.Tick(context.Background())
 	if !reflect.DeepEqual(res.Released, []string{"acme/app#1"}) {
 		t.Fatalf("released %v", res.Released)
@@ -260,15 +319,13 @@ func TestTrackedSessionEnded(t *testing.T) {
 
 func TestStaleAndRemoved(t *testing.T) {
 	board := &fakeBoard{items: []github.Item{issue("a", 1, "Ready"), issue("b", 2, "Ready")}}
-	w := newWorker(t, "concurrency: 2\nstale_after: 1h\n", board, &fakeDispatcher{})
+	w := newWorker(t, "concurrency: 2\nstale_after: 1h\n", board, nil, &fakeDispatcher{})
 	now := time.Now()
 	w.Now = func() time.Time { return now }
 	if _, err := w.Tick(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	board.mu.Lock()
-	board.items = board.items[:1] // b removed from the board
-	board.mu.Unlock()
+	board.update(func(items []github.Item) []github.Item { return items[:1] }) // b removed from the board
 	w.Now = func() time.Time { return now.Add(2 * time.Hour) }
 	res, _ := w.Tick(context.Background())
 	if len(res.Released) != 2 {
@@ -282,7 +339,7 @@ func TestStaleAndRemoved(t *testing.T) {
 func TestDryRun(t *testing.T) {
 	board := &fakeBoard{items: []github.Item{issue("a", 1, "Ready"), issue("b", 2, "Ready")}}
 	d := &fakeDispatcher{}
-	w := newWorker(t, "concurrency: 1\n", board, d)
+	w := newWorker(t, "concurrency: 1\n", board, nil, d)
 	w.DryRun = true
 	res, _ := w.Tick(context.Background())
 	if !reflect.DeepEqual(res.WouldStart, []string{"acme/app#1"}) || len(board.sets) != 0 || len(d.reqs) != 0 {
@@ -290,15 +347,7 @@ func TestDryRun(t *testing.T) {
 	}
 }
 
-func TestUnknownStatusFailsInit(t *testing.T) {
-	_, err := Statuses(&config.Config{Statuses: map[string]string{"ready": "Todo"}}, project())
-	if err == nil || !strings.Contains(err.Error(), `"Todo"`) || !strings.Contains(err.Error(), `"In Review"`) {
-		t.Fatalf("got %v", err)
-	}
-}
-
 func TestBadTemplateFailsInit(t *testing.T) {
-	board := &fakeBoard{}
 	dir := t.TempDir()
 	path := filepath.Join(dir, config.FileName)
 	_ = writeFile(path, "github: {owner: a, project: 1}\nstatuses: {ready: Ready, in_progress: In Progress, question: Needs Info}\nprompt: \"{{.status.review}}\"\n")
@@ -306,17 +355,47 @@ func TestBadTemplateFailsInit(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	st, _ := state.Open(filepath.Join(dir, "s.json"), "p")
-	w := &Worker{Config: cfg, Project: project(), Board: board, State: st, Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
-	if err := w.Init(); err == nil || !strings.Contains(err.Error(), "review") {
+	ts, _ := cfg.Tracker(config.TrackerGitHub)
+	tr, err := github.NewTracker(&fakeBoard{}, project(), ts.Statuses)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, _ := state.Open(filepath.Join(dir, "s.json"), path)
+	w := &Worker{Config: cfg, Sources: []*Source{{Tracker: tr, Settings: ts}}, State: st, Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	if err := w.Init(); err == nil || !strings.Contains(err.Error(), "review") || !strings.HasPrefix(err.Error(), "github: ") {
 		t.Fatalf("expected template error, got %v", err)
+	}
+}
+
+func TestSharedGitHubPromptFailsForJira(t *testing.T) {
+	board := &fakeBoard{}
+	dir := t.TempDir()
+	path := filepath.Join(dir, config.FileName)
+	_ = writeFile(path, "github: {owner: acme, project: 1}\njira: {project: TEAM}\n"+baseConfig+"prompt: \"{{.issue.item_id}}\"\n")
+	cfg, err := config.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, _ := state.Open(filepath.Join(dir, "s.json"), path)
+	w := &Worker{Config: cfg, State: st, Log: slog.New(slog.NewTextHandler(io.Discard, nil))}
+	gts, _ := cfg.Tracker(config.TrackerGitHub)
+	jts, _ := cfg.Tracker(config.TrackerJira)
+	gt, _ := github.NewTracker(board, project(), gts.Statuses)
+	jt, err := jira.Open(context.Background(), jira.Options{Project: "TEAM", Statuses: jts.Statuses, Run: jiratest.New().Run})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w.Sources = []*Source{{Tracker: gt, Settings: gts}, {Tracker: jt, Settings: jts}}
+	err = w.Init()
+	if err == nil || !strings.HasPrefix(err.Error(), "jira: ") || !strings.Contains(err.Error(), "set jira.prompt") {
+		t.Fatalf("expected a hint to set jira.prompt, got %v", err)
 	}
 }
 
 func TestConfigErrorStopsTick(t *testing.T) {
 	board := &fakeBoard{items: []github.Item{issue("a", 1, "Ready"), issue("b", 2, "Ready")}}
-	d := &fakeDispatcher{fail: map[int]bool{1: true, 2: true}, err: &dispatch.ConfigError{Err: errors.New("no default model"), Hint: "set model"}}
-	w := newWorker(t, "concurrency: 2\n", board, d)
+	d := &fakeDispatcher{fail: map[string]bool{"acme/app#1": true, "acme/app#2": true}, err: &dispatch.ConfigError{Err: errors.New("no default model"), Hint: "set model"}}
+	w := newWorker(t, "concurrency: 2\n", board, nil, d)
 	_, err := w.Tick(context.Background())
 	if !dispatch.IsConfigError(err) || !strings.Contains(err.Error(), "stopping") {
 		t.Fatalf("expected config error, got %v", err)
@@ -335,8 +414,8 @@ func TestConfigErrorStopsTick(t *testing.T) {
 
 func TestBackoffAfterFailure(t *testing.T) {
 	board := &fakeBoard{items: []github.Item{issue("a", 1, "Ready")}}
-	d := &fakeDispatcher{fail: map[int]bool{1: true}}
-	w := newWorker(t, "poll_interval: 60s\n", board, d)
+	d := &fakeDispatcher{fail: map[string]bool{"acme/app#1": true}}
+	w := newWorker(t, "poll_interval: 60s\n", board, nil, d)
 	now := time.Now()
 	w.Now = func() time.Time { return now }
 
@@ -378,7 +457,7 @@ func TestReadyAgainContinuesPreviousSession(t *testing.T) {
 	for _, trackable := range []bool{true, false} {
 		board := &fakeBoard{items: []github.Item{issue("a", 1, "Ready")}}
 		d := trackingDispatcher{&fakeDispatcher{trackOK: trackable}}
-		w := newWorker(t, "", board, d)
+		w := newWorker(t, "", board, nil, d)
 		if _, err := w.Tick(context.Background()); err != nil {
 			t.Fatal(err)
 		}
@@ -397,7 +476,7 @@ func TestReadyAgainContinuesPreviousSession(t *testing.T) {
 		}
 		want := ""
 		if trackable {
-			want = "s-a" // only a trackable session (a T3 thread) can continue
+			want = "s-acme/app#1" // only a trackable session (a T3 thread) can continue
 		}
 		if got := d.reqs[1].Previous; got != want {
 			t.Errorf("trackable=%v: previous = %q, want %q", trackable, got, want)
@@ -410,14 +489,15 @@ func TestReadyAgainContinuesPreviousSession(t *testing.T) {
 
 func TestClosedIssueForgetsPreviousSession(t *testing.T) {
 	board := &fakeBoard{items: []github.Item{issue("a", 1, "Ready"), issue("b", 2, "Ready")}}
-	w := newWorker(t, "concurrency: 2\n", board, &fakeDispatcher{trackOK: true})
+	w := newWorker(t, "concurrency: 2\n", board, nil, &fakeDispatcher{trackOK: true})
 	if _, err := w.Tick(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	board.mu.Lock()
-	board.items[0].Issue.State = "CLOSED"
-	board.items[1].Status = "In Review"
-	board.mu.Unlock()
+	board.update(func(items []github.Item) []github.Item {
+		items[0].Issue.State = "CLOSED"
+		items[1].Status = "In Review"
+		return items
+	})
 	if res, _ := w.Tick(context.Background()); len(res.Released) != 2 {
 		t.Fatalf("released %v", res.Released)
 	}
@@ -426,5 +506,134 @@ func TestClosedIssueForgetsPreviousSession(t *testing.T) {
 	}
 	if _, ok := w.State.Previous("b"); !ok {
 		t.Error("an issue in review must keep its session for review feedback")
+	}
+}
+
+func TestJiraLifecycle(t *testing.T) {
+	jf := jiratest.New(jiraIssue(1, "Ready"), jiraIssue(2, "To Do"), jiraIssue(3, "Ready"))
+	d := trackingDispatcher{&fakeDispatcher{trackOK: true, fail: map[string]bool{"TEAM-3": true}}}
+	w := newWorker(t, "concurrency: 2\n", nil, jf, d)
+	res, err := w.Tick(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(res.Started, []string{"TEAM-1"}) || !reflect.DeepEqual(res.Failed, []string{"TEAM-3"}) {
+		t.Fatalf("started %v failed %v", res.Started, res.Failed)
+	}
+	// TEAM-3 could not start and goes back to Ready.
+	if got := jf.Transitions(); !reflect.DeepEqual(got, []string{"TEAM-1=In Progress", "TEAM-3=In Progress", "TEAM-3=Ready"}) {
+		t.Errorf("transitions = %v", got)
+	}
+	req := d.reqs[0]
+	if req.Title != "TEAM-1 Work item" || req.Data["tracker"] != "jira" || !strings.Contains(req.Prompt, "acli jira workitem transition --key TEAM-1") {
+		t.Errorf("request = %q %v\n%s", req.Title, req.Data["tracker"], req.Prompt)
+	}
+	if c := w.State.Claims(); len(c) != 1 || c[0].ItemID != "jira:1" || c[0].TrackerName() != "jira" {
+		t.Errorf("claims = %+v", c)
+	}
+
+	// The agent asks a question; a human answers and moves it back to Ready.
+	jf.SetStatus("TEAM-1", "Needs Info")
+	if res, _ := w.Tick(context.Background()); !reflect.DeepEqual(res.Released, []string{"TEAM-1"}) {
+		t.Fatalf("released %v", res.Released)
+	}
+	jf.SetStatus("TEAM-1", "Ready")
+	if res, _ := w.Tick(context.Background()); !reflect.DeepEqual(res.Started, []string{"TEAM-1"}) {
+		t.Fatalf("started %v", res.Started)
+	}
+	if d.reqs[1].Previous != "s-TEAM-1" || !strings.Contains(d.reqs[1].ResumePrompt, "TEAM-1 is back") {
+		t.Errorf("must continue the earlier session: %q", d.reqs[1].Previous)
+	}
+
+	// The session ends without a status change: the work item is blocked.
+	d.sessions = map[string]dispatch.SessionState{"s-TEAM-1": {Status: "completed"}}
+	if res, _ := w.Tick(context.Background()); !reflect.DeepEqual(res.Released, []string{"TEAM-1"}) {
+		t.Fatalf("released %v", res.Released)
+	}
+	if jf.Status("TEAM-1") != "Blocked" {
+		t.Errorf("status = %s", jf.Status("TEAM-1"))
+	}
+	// Done: out of the watched statuses, the session is forgotten.
+	jf.SetStatus("TEAM-1", "Done")
+	_, _ = w.Tick(context.Background())
+	if _, ok := w.State.Previous("jira:1"); ok {
+		t.Error("a done work item must not keep its session")
+	}
+}
+
+func TestTrackersShareConcurrency(t *testing.T) {
+	board := &fakeBoard{items: []github.Item{issue("a", 1, "Ready"), issue("b", 2, "Ready"), issue("c", 3, "Ready"), issue("d", 4, "Ready")}}
+	jf := jiratest.New(jiraIssue(1, "Ready"), jiraIssue(2, "Ready"), jiraIssue(3, "Ready"))
+	d := &fakeDispatcher{}
+	w := newWorker(t, "concurrency: 3\n", board, jf, d)
+
+	res, err := w.Tick(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The trackers take turns.
+	if !reflect.DeepEqual(res.Started, []string{"acme/app#1", "TEAM-1", "acme/app#2"}) || res.Running != 3 || res.Ready != 7 {
+		t.Fatalf("started %v running %d ready %d", res.Started, res.Running, res.Ready)
+	}
+	// One slot frees up: it is Jira's turn, although GitHub comes first.
+	board.setStatus("a", "In Review")
+	res, _ = w.Tick(context.Background())
+	if !reflect.DeepEqual(res.Started, []string{"TEAM-2"}) {
+		t.Fatalf("started %v", res.Started)
+	}
+	jf.SetStatus("TEAM-1", "In Review")
+	res, _ = w.Tick(context.Background())
+	if !reflect.DeepEqual(res.Started, []string{"acme/app#3"}) {
+		t.Fatalf("started %v", res.Started)
+	}
+}
+
+func TestTrackerConcurrencyLimit(t *testing.T) {
+	board := &fakeBoard{items: []github.Item{issue("a", 1, "Ready")}}
+	jf := jiratest.New(jiraIssue(1, "Ready"), jiraIssue(2, "Ready"), jiraIssue(3, "Ready"))
+	w := newWorker(t, "concurrency: 4\njira: {project: TEAM, concurrency: 1}\n", board, jf, &fakeDispatcher{})
+	res, err := w.Tick(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(res.Started, []string{"acme/app#1", "TEAM-1"}) || res.Running != 2 {
+		t.Fatalf("started %v running %d", res.Started, res.Running)
+	}
+	if res, _ := w.Tick(context.Background()); len(res.Started) != 0 {
+		t.Fatalf("Jira is at its limit, started %v", res.Started)
+	}
+}
+
+func TestTrackerOutageDoesNotStopOthers(t *testing.T) {
+	board := &fakeBoard{items: []github.Item{issue("a", 1, "Ready")}}
+	jf := jiratest.New(jiraIssue(1, "Ready"))
+	w := newWorker(t, "concurrency: 2\n", board, jf, &fakeDispatcher{})
+	jf.SetSearchDown(true)
+	res, err := w.Tick(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "jira: loading work items") {
+		t.Fatalf("expected the Jira error, got %v", err)
+	}
+	if !reflect.DeepEqual(res.Started, []string{"acme/app#1"}) {
+		t.Fatalf("GitHub must go on, started %v", res.Started)
+	}
+	jf.SetSearchDown(false)
+	if res, err := w.Tick(context.Background()); err != nil || !reflect.DeepEqual(res.Started, []string{"TEAM-1"}) {
+		t.Fatalf("started %v, %v", res.Started, err)
+	}
+}
+
+func TestOnlyWatchedTrackersCount(t *testing.T) {
+	board := &fakeBoard{items: []github.Item{issue("a", 1, "Ready"), issue("b", 2, "Ready")}}
+	w := newWorker(t, "concurrency: 2\n", board, nil, &fakeDispatcher{})
+	// A Jira session from a run with --tracker jira, unknown to this run.
+	if err := w.State.Put(&state.Claim{ItemID: "jira:9", Tracker: "jira", IssueRef: "TEAM-9", ClaimedAt: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	res, err := w.Tick(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Started) != 2 || res.Running != 2 || !w.State.Has("jira:9") {
+		t.Fatalf("started %v running %d", res.Started, res.Running)
 	}
 }

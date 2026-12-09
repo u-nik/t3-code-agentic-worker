@@ -8,11 +8,14 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 
 	"github.com/u-nik/t3-code-agentic-worker/internal/config"
+	"github.com/u-nik/t3-code-agentic-worker/internal/jira/jiratest"
+	"github.com/u-nik/t3-code-agentic-worker/internal/state"
 )
 
 // fakeGitHub serves the GraphQL queries t3aw sends.
@@ -81,6 +84,14 @@ func (f *fakeGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 func setup(t *testing.T) (dir string, gh *fakeGitHub, hooks *[]map[string]any) {
 	t.Helper()
+	dir, gh, _, hooks = setupWith(t, config.TrackerGitHub)
+	return dir, gh, hooks
+}
+
+// setupWith writes the example configuration for the trackers, wired to a
+// fake GitHub, a fake acli and a fake T3 Code webhook.
+func setupWith(t *testing.T, trackers ...string) (dir string, gh *fakeGitHub, jf *jiratest.Fake, hooks *[]map[string]any) {
+	t.Helper()
 	gh = &fakeGitHub{status: map[string]string{"i1": "Ready", "i2": "Ready", "i3": "Ready"}}
 	ghSrv := httptest.NewServer(gh)
 	t.Cleanup(ghSrv.Close)
@@ -99,10 +110,21 @@ func setup(t *testing.T) (dir string, gh *fakeGitHub, hooks *[]map[string]any) {
 	}))
 	t.Cleanup(hookSrv.Close)
 
+	jf = jiratest.New(
+		&jiratest.Issue{ID: "1", Key: "TEAM-1", Summary: "Jira one", Status: "Ready", Description: "Build it."},
+		&jiratest.Issue{ID: "2", Key: "TEAM-2", Summary: "Jira two", Status: "Ready"},
+		&jiratest.Issue{ID: "3", Key: "TEAM-3", Summary: "Later", Status: "To Do"},
+	)
+	jiraRun = jf.Run
+	t.Cleanup(func() { jiraRun = nil })
+
 	dir = t.TempDir()
-	cfg := strings.Replace(config.Example(), "  owner: my-org\n", "  owner: acme\n  api_url: "+ghSrv.URL+"\n", 1)
-	if !strings.Contains(cfg, ghSrv.URL) {
-		t.Fatal("could not patch the example config")
+	cfg := config.Example(trackers...)
+	if slices.Contains(trackers, config.TrackerGitHub) {
+		cfg = strings.Replace(cfg, "  owner: my-org\n", "  owner: acme\n  api_url: "+ghSrv.URL+"\n", 1)
+		if !strings.Contains(cfg, ghSrv.URL) {
+			t.Fatal("could not patch the example config")
+		}
 	}
 	cfg = strings.Replace(cfg, "concurrency: 2", "concurrency: 2\nstate_file: "+filepath.Join(dir, "state.json"), 1)
 	if err := os.WriteFile(filepath.Join(dir, config.FileName), []byte(cfg), 0o644); err != nil {
@@ -111,7 +133,7 @@ func setup(t *testing.T) (dir string, gh *fakeGitHub, hooks *[]map[string]any) {
 	t.Setenv("GITHUB_TOKEN", "test-token")
 	t.Setenv("T3AW_WEBHOOK_URL", hookSrv.URL+"/api/hooks/h/token")
 	t.Setenv("T3AW_WEBHOOK_SECRET", "")
-	return dir, gh, hooks
+	return dir, gh, jf, hooks
 }
 
 func run(t *testing.T, args ...string) (string, error) {
@@ -236,5 +258,142 @@ func TestInit(t *testing.T) {
 	}
 	if _, err := config.Load(filepath.Join(dir, config.FileName)); err != nil {
 		t.Errorf("generated config invalid: %v", err)
+	}
+	out, err := run(t, "init", "--force", "--tracker", "jira", "--tracker", "github", dir)
+	if err != nil || !strings.Contains(out, "jira.project") || !strings.Contains(out, "github.owner") {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	cfg, err := config.Load(filepath.Join(dir, config.FileName))
+	if err != nil || len(cfg.Trackers()) != 2 {
+		t.Errorf("generated config: %v", err)
+	}
+	if _, err := run(t, "init", "--force", "--tracker", "trello", dir); err == nil || !strings.Contains(err.Error(), "unknown tracker") {
+		t.Errorf("unknown tracker must fail, got %v", err)
+	}
+}
+
+func TestRunOnceJira(t *testing.T) {
+	dir, _, jf, hooks := setupWith(t, config.TrackerJira)
+	cfgPath := filepath.Join(dir, config.FileName)
+
+	out, err := run(t, "run", "--once", "-c", cfgPath)
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	if len(*hooks) != 2 || jf.Status("TEAM-1") != "In Progress" || jf.Status("TEAM-2") != "In Progress" {
+		t.Fatalf("hooks=%d statuses %s %s\n%s", len(*hooks), jf.Status("TEAM-1"), jf.Status("TEAM-2"), out)
+	}
+	first := (*hooks)[0]
+	issue := first["issue"].(map[string]any)
+	if first["tracker"] != "jira" || issue["key"] != "TEAM-1" || issue["body"] != "Build it." || first["title"] != "TEAM-1 Jira one" {
+		t.Errorf("payload = %v", first)
+	}
+	if p := first["prompt"].(string); !strings.Contains(p, "acli jira workitem transition --key TEAM-1") || strings.Contains(p, "gh project") {
+		t.Errorf("prompt = %s", p)
+	}
+
+	jf.SetStatus("TEAM-1", "Needs Info")
+	out, err = run(t, "status", "-c", cfgPath)
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	for _, want := range []string{"[jira] Team (TEAM)", "Sessions started by t3aw: 2 of 2", "TEAM-1  Needs Info", "Needs Info           1", "Ready queue: 0"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("status output missing %q:\n%s", want, out)
+		}
+	}
+
+	out, err = run(t, "prompt", "--t3-task", "-c", cfgPath)
+	if err != nil || !strings.Contains(out, "--key {{body.issue.key}}") {
+		t.Errorf("t3 task prompt (%v):\n%s", err, out)
+	}
+	jf.SetStatus("TEAM-1", "Ready")
+	for _, q := range []string{"TEAM-1", "team-1", "1"} {
+		out, err = run(t, "prompt", "--issue", q, "-c", cfgPath)
+		if err != nil || !strings.Contains(out, "Work item: TEAM-1 – Jira one") {
+			t.Errorf("prompt --issue %s (%v):\n%s", q, err, out)
+		}
+	}
+	out, err = run(t, "validate", "-c", cfgPath)
+	if err != nil || !strings.Contains(out, "[jira]") || !strings.Contains(out, "site:        acme.atlassian.net") || !strings.Contains(out, `query:       project = "TEAM"`) {
+		t.Errorf("validate (%v):\n%s", err, out)
+	}
+}
+
+func TestBothTrackers(t *testing.T) {
+	dir, gh, jf, hooks := setupWith(t, config.TrackerGitHub, config.TrackerJira)
+	cfgPath := filepath.Join(dir, config.FileName)
+
+	out, err := run(t, "validate", "-c", cfgPath)
+	if err != nil || !strings.Contains(out, "[github]") || !strings.Contains(out, "[jira]") || !strings.Contains(out, "shared by github, jira") {
+		t.Fatalf("validate (%v):\n%s", err, out)
+	}
+	if _, err := run(t, "prompt", "--t3-task", "-c", cfgPath); err == nil || !strings.Contains(err.Error(), "--tracker") {
+		t.Errorf("--t3-task needs --tracker with several trackers, got %v", err)
+	}
+	if out, err := run(t, "prompt", "--t3-task", "--tracker", "jira", "-c", cfgPath); err != nil || !strings.Contains(out, "{{body.issue.key}}") {
+		t.Errorf("t3 task prompt for jira (%v):\n%s", err, out)
+	}
+	if _, err := run(t, "prompt", "--issue", "1", "-c", cfgPath); err == nil || !strings.Contains(err.Error(), "ambiguous") {
+		t.Errorf("#1 and TEAM-1 must be ambiguous, got %v", err)
+	}
+
+	// Only Jira.
+	if out, err := run(t, "run", "--once", "--tracker", "jira", "-c", cfgPath); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	if len(*hooks) != 2 || gh.status["i1"] != "Ready" || jf.Status("TEAM-2") != "In Progress" {
+		t.Fatalf("only Jira must start: hooks=%d github=%v", len(*hooks), gh.status)
+	}
+
+	// Both: the two Jira sessions fill the shared slots.
+	if out, err := run(t, "run", "--once", "-c", cfgPath); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	if len(*hooks) != 2 {
+		t.Fatalf("no free slot, hooks=%d", len(*hooks))
+	}
+	jf.SetStatus("TEAM-1", "In Review")
+	if out, err := run(t, "run", "--once", "-c", cfgPath); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	if len(*hooks) != 3 || gh.status["i1"] != "In Progress" || (*hooks)[2]["tracker"] != "github" {
+		t.Fatalf("GitHub must get the free slot: hooks=%d statuses=%v", len(*hooks), gh.status)
+	}
+	out, err = run(t, "status", "-c", cfgPath)
+	if err != nil || !strings.Contains(out, "Sessions started by t3aw: 2 of 2") || !strings.Contains(out, "acme/app#1") || !strings.Contains(out, "TEAM-2") {
+		t.Errorf("status (%v):\n%s", err, out)
+	}
+
+	if _, err := run(t, "run", "--once", "--tracker", "trello", "-c", cfgPath); err == nil || !strings.Contains(err.Error(), "not configured") {
+		t.Errorf("unknown --tracker must fail, got %v", err)
+	}
+}
+
+func TestTakesOverLegacyStateFile(t *testing.T) {
+	dir, _, _, _ := setupWith(t, config.TrackerGitHub)
+	cfgPath := filepath.Join(dir, config.FileName)
+	raw, _ := os.ReadFile(cfgPath)
+	cfg := strings.Replace(string(raw), "state_file: "+filepath.Join(dir, "state.json")+"\n", "", 1)
+	if err := os.WriteFile(cfgPath, []byte(cfg), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	legacy, err := state.LegacyGitHubPath("github.com", "acme", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = os.MkdirAll(filepath.Dir(legacy), 0o755)
+	old := `{"version":1,"project":"https://github.com/orgs/acme/projects/1","claims":{"i1":{"item_id":"i1","issue":"acme/app#1","dispatcher":"webhook","claimed_at":"2026-01-01T00:00:00Z"}}}`
+	if err := os.WriteFile(legacy, []byte(old), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out, err := run(t, "status", "-c", cfgPath)
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	newPath, _ := state.DefaultPath(cfgPath)
+	if !strings.Contains(out, "Sessions started by t3aw: 1 of 2") || !strings.Contains(out, "acme/app#1") || !strings.Contains(out, newPath) {
+		t.Errorf("the running session must survive the upgrade:\n%s", out)
 	}
 }

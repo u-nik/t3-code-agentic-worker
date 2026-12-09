@@ -1,0 +1,6 @@
+# T3 Code Agentic Worker configuration.
+# Docs: https://github.com/u-nik/t3-code-agentic-worker#configuration
+#
+# Per-machine settings and secrets (webhook URL, concurrency, ...) belong in
+# agentic-worker.local.yaml next to this file. Add it to .gitignore.
+version: 1

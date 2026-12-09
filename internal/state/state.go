@@ -1,6 +1,7 @@
-// Package state persists which issues the worker has claimed, so that the
-// concurrency limit survives restarts, and the last session of each issue, so
-// that an issue that comes back to ready continues in that session.
+// Package state persists which work items the worker has claimed, so that
+// the concurrency limit survives restarts, and the last session of each item,
+// so that an item that comes back to ready continues in that session. One
+// state file holds the items of all trackers of a configuration.
 package state
 
 import (
@@ -17,9 +18,16 @@ import (
 	"time"
 )
 
-// Claim is an issue the worker moved to in_progress and started a session for.
+// LegacyTracker is the tracker of claims written before t3aw supported more
+// than one tracker.
+const LegacyTracker = "github"
+
+// Claim is a work item the worker moved to in_progress and started a session
+// for.
 type Claim struct {
-	ItemID     string    `json:"item_id"`
+	ItemID string `json:"item_id"`
+	// Tracker is the tracker the item belongs to (empty: LegacyTracker).
+	Tracker    string    `json:"tracker,omitempty"`
 	IssueRef   string    `json:"issue"`
 	URL        string    `json:"url"`
 	Dispatcher string    `json:"dispatcher"`
@@ -28,24 +36,50 @@ type Claim struct {
 	ClaimedAt  time.Time `json:"claimed_at"`
 }
 
+// TrackerName returns the tracker of the claim.
+func (c *Claim) TrackerName() string {
+	if c.Tracker == "" {
+		return LegacyTracker
+	}
+	return c.Tracker
+}
+
 type file struct {
-	Version  int               `json:"version"`
-	Project  string            `json:"project"`
+	Version int `json:"version"`
+	// Config is the configuration file the state belongs to (informational;
+	// files written by older versions have a project URL instead).
+	Config   string            `json:"config,omitempty"`
 	Claims   map[string]*Claim `json:"claims"`
 	Previous map[string]*Claim `json:"previous,omitempty"`
 }
 
-// Store is a JSON file of claims keyed by project item id.
+// Store is a JSON file of claims keyed by item id.
 type Store struct {
 	mu       sync.Mutex
 	path     string
-	project  string
+	config   string
 	claims   map[string]*Claim
 	previous map[string]*Claim // released claims: the last session per item
 }
 
-// DefaultPath returns the per-user state file for a project.
-func DefaultPath(host, owner string, number int) (string, error) {
+// DefaultPath returns the per-user state file of a configuration file.
+func DefaultPath(configPath string) (string, error) {
+	dir, err := stateDir()
+	if err != nil {
+		return "", err
+	}
+	abs, err := filepath.Abs(configPath)
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256([]byte(abs))
+	name := fmt.Sprintf("%s-%s.json", sanitize(filepath.Base(filepath.Dir(abs))), hex.EncodeToString(sum[:4]))
+	return filepath.Join(dir, name), nil
+}
+
+// LegacyGitHubPath returns where t3aw kept the state of a GitHub project
+// before it supported more than one tracker.
+func LegacyGitHubPath(host, owner string, number int) (string, error) {
 	dir, err := stateDir()
 	if err != nil {
 		return "", err
@@ -54,6 +88,25 @@ func DefaultPath(host, owner string, number int) (string, error) {
 	sum := sha256.Sum256([]byte(key))
 	name := fmt.Sprintf("%s-%d-%s.json", sanitize(owner), number, hex.EncodeToString(sum[:4]))
 	return filepath.Join(dir, name), nil
+}
+
+// Migrate copies the state file from to the path to, unless to exists
+// already or from does not exist. It reports whether it copied.
+func Migrate(from, to string) (bool, error) {
+	if _, err := os.Stat(to); err == nil || !errors.Is(err, os.ErrNotExist) {
+		return false, err
+	}
+	raw, err := os.ReadFile(from)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if err := os.MkdirAll(filepath.Dir(to), 0o755); err != nil {
+		return false, err
+	}
+	return true, os.WriteFile(to, raw, 0o644)
 }
 
 func stateDir() (string, error) {
@@ -88,8 +141,9 @@ func sanitize(s string) string {
 }
 
 // Open loads the store at path, creating an empty one if it does not exist.
-func Open(path, project string) (*Store, error) {
-	s := &Store{path: path, project: project, claims: map[string]*Claim{}, previous: map[string]*Claim{}}
+// config names the configuration file the state belongs to.
+func Open(path, config string) (*Store, error) {
+	s := &Store{path: path, config: config, claims: map[string]*Claim{}, previous: map[string]*Claim{}}
 	raw, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return s, nil
@@ -100,9 +154,6 @@ func Open(path, project string) (*Store, error) {
 	var f file
 	if err := json.Unmarshal(raw, &f); err != nil {
 		return nil, fmt.Errorf("state file %s is corrupt: %w (delete it to start fresh)", path, err)
-	}
-	if f.Project != "" && f.Project != project {
-		return nil, fmt.Errorf("state file %s belongs to project %s, not %s", path, f.Project, project)
 	}
 	if f.Claims != nil {
 		s.claims = f.Claims
@@ -190,13 +241,14 @@ func (s *Store) Previous(itemID string) (*Claim, bool) {
 	return &cp, true
 }
 
-// Prune forgets the previous sessions of items for which keep returns false.
-func (s *Store) Prune(keep func(itemID string) bool) error {
+// Prune forgets the previous sessions for which keep returns false.
+func (s *Store) Prune(keep func(c *Claim) bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	changed := false
-	for id := range s.previous {
-		if !keep(id) {
+	for id, c := range s.previous {
+		cp := *c
+		if !keep(&cp) {
 			delete(s.previous, id)
 			changed = true
 		}
@@ -211,7 +263,7 @@ func (s *Store) saveLocked() error {
 	if err := os.MkdirAll(filepath.Dir(s.path), 0o755); err != nil {
 		return err
 	}
-	raw, err := json.MarshalIndent(file{Version: 1, Project: s.project, Claims: s.claims, Previous: s.previous}, "", "  ")
+	raw, err := json.MarshalIndent(file{Version: 1, Config: s.config, Claims: s.claims, Previous: s.previous}, "", "  ")
 	if err != nil {
 		return err
 	}

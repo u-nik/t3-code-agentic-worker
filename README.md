@@ -1,19 +1,20 @@
 # T3 Code Agentic Worker
 
-`t3aw` watches a GitHub Project (v2) and starts a [T3 Code](https://t3.codes) session for every issue that reaches your "ready" status, with a configurable limit on how many sessions run at the same time.
+`t3aw` watches a GitHub Project (v2), a Jira project or both, and starts a [T3 Code](https://t3.codes) session for every work item that reaches your "ready" status, with a configurable limit on how many sessions run at the same time.
 
 - **Project-level config:** one `agentic-worker.yaml` per repository defines the project, the status names, the parallelism and the prompt.
+- **GitHub and Jira:** every project management tool is a plugin behind the same interface. Use one, or both side by side with a shared concurrency limit ([Trackers](#trackers)).
 - **Two ways to start sessions:** a T3 Code **webhook** trigger, or **`t3 thread start`** on the same machine.
 - **Questions go through the issue:** the agent comments, sets your "question" status and stops. Once you answer and move the issue back to "ready", it is picked up again, with the `cli` dispatcher in the same T3 thread.
 - **Single binary** for macOS, Linux and Windows (amd64 and arm64).
 
 ```
- GitHub Project                     t3aw                                T3 Code
-┌──────────────┐  poll (GraphQL)  ┌──────────────────────┐  webhook / t3 CLI  ┌──────────┐
-│ Ready        │ ───────────────▶ │ free slot?           │ ─────────────────▶ │ session  │
-│ In Progress  │ ◀─────────────── │ set In Progress      │                    │ (agent)  │
-│ Needs Info   │                  │ start session        │                    └────┬─────┘
-│ In Review    │ ◀────────────────┴──────────────────────┴─────── agent sets status ┘
+ GitHub Project / Jira              t3aw                                T3 Code
+┌──────────────┐ poll (GraphQL/acli)┌──────────────────────┐  webhook / t3 CLI  ┌──────────┐
+│ Ready        │ ─────────────────▶ │ free slot?           │ ─────────────────▶ │ session  │
+│ In Progress  │ ◀───────────────── │ set In Progress      │                    │ (agent)  │
+│ Needs Info   │                    │ start session        │                    └────┬─────┘
+│ In Review    │ ◀──────────────────┴──────────────────────┴───── agent sets status ┘
 └──────────────┘
 ```
 
@@ -38,7 +39,7 @@ go install github.com/u-nik/t3-code-agentic-worker/cmd/t3aw@latest
 
 ```sh
 cd my-repo
-t3aw init          # writes agentic-worker.yaml
+t3aw init          # writes agentic-worker.yaml (Jira: --tracker jira, both: --tracker github --tracker jira)
 $EDITOR agentic-worker.yaml
 t3aw validate      # checks the project, the status names and the prompt
 t3aw run           # starts the watcher (Ctrl+C to stop)
@@ -54,9 +55,23 @@ gh auth refresh -h github.com -s project
 
 The agent changes statuses with `gh project item-edit`, so the `gh` used inside T3 Code needs the same scope.
 
+### Jira (Atlassian CLI)
+
+For Jira, `t3aw` and the agent use the [Atlassian CLI](https://developer.atlassian.com/cloud/acli/) `acli` (Jira Cloud). Install it and log in once:
+
+```sh
+brew tap atlassian/homebrew-acli && brew install acli   # other platforms: see the acli docs
+acli jira auth login
+acli jira auth status                        # shows the site t3aw will use
+```
+
+The agent reads the work item, comments and changes its status with `acli` too, so the `acli` inside T3 Code needs the same login.
+
 ## Configuration
 
 `agentic-worker.yaml` is meant to be committed. Machine-specific values (the webhook URL, a different concurrency, …) go into `agentic-worker.local.yaml` next to it; that file is merged on top and should be in `.gitignore`. Unknown keys are errors.
+
+The file has one section per tracker (`github`, `jira`; at least one) and shared settings that apply to all of them. See [Trackers](#trackers) for Jira and for using both.
 
 ```yaml
 version: 1
@@ -69,7 +84,7 @@ github:
   # api_url: …             # override the GraphQL endpoint
   # token_env: MY_TOKEN    # read the token from this variable only
 
-statuses:                  # role -> exact option name
+statuses:                  # role -> exact status name, shared by all trackers
   ready: Ready             # required: picked up by t3aw
   in_progress: In Progress # required: set by t3aw before a session starts
   question: Needs Info     # required: the agent sets it when it asks a question
@@ -81,7 +96,7 @@ filters:
   labels: [agent]                 # issues must have all of them
   exclude_labels: [question]      # issues with any of them are skipped
 
-concurrency: 2             # sessions running at the same time
+concurrency: 2             # sessions running at the same time, shared by all trackers
 poll_interval: 60s
 stale_after: 0             # e.g. 6h: free the slot of a session running longer
 
@@ -102,7 +117,7 @@ dispatcher:
     # options: {effort: high}
     # worktree: main       # run in a new worktree based on this ref
     # branch: "feature/{{.issue.number}}-{{.issue.slug}}"
-    title: "#{{.issue.number}} {{.issue.title}}"
+    # title: "#{{.issue.number}} {{.issue.title}}"   # default; Jira: "{{.issue.key}} {{.issue.title}}"
     # base_dir: ~/.t3      # T3 Code data directory
     # timeout: 60s
 
@@ -112,25 +127,73 @@ resume_prompt: |
   …see "Continuing a session" below…
 ```
 
-Every status name is checked against the options of the project's field at startup. A typo fails with the list of available options.
+Every status name is checked at startup: against the options of the project's field (GitHub), or with a JQL query (Jira). A typo fails with the name of the status that was not found; for GitHub also with the list of available options.
+
+### Trackers
+
+A tracker is the project management tool `t3aw` takes work items from. Each one is a plugin behind the same internal interface, so polling, slots, statuses, resuming and the dispatchers work the same for all of them. Configure one or both:
+
+```yaml
+jira:
+  project: TEAM            # project key
+  # jql: labels = agent AND component = Backend   # optional, narrows down the work items (no ORDER BY)
+  # order_by: Rank ASC     # priority order; Rank is the board order
+  # site: acme.atlassian.net   # default: the site acli is logged in to
+  # command: acli
+  # timeout: 60s           # per acli call
+```
+
+`t3aw` polls the project's work items that are in one of the configured statuses (`project = TEAM AND status in (…) AND (jql) ORDER BY Rank ASC`), moves them with `acli jira workitem transition` and reads descriptions in Atlassian Document Format as Markdown. Jira status names are matched case-insensitively. A work item counts as closed when its status belongs to Jira's "done" category.
+
+**Shared settings and overrides.** `statuses`, `filters`, `prompt`, `resume_prompt` and `dispatcher` at the top level are shared by all trackers. A tracker section can set each of them for itself:
+
+```yaml
+github: {owner: my-org, project: 2}
+jira:
+  project: TEAM
+  concurrency: 1                  # at most 1 of the shared slots for Jira
+  statuses:                       # replaces the shared statuses for Jira
+    ready: Selected for Development
+    in_progress: In Progress
+    question: Waiting for Info
+    review: In Review
+    failed: Blocked
+  filters: {labels: [agent]}      # replaces the shared filters for Jira
+  dispatcher:                     # merged on top of the shared dispatcher
+    webhook: {url_env: T3AW_JIRA_WEBHOOK_URL}
+    cli: {branch: "feature/{{.issue.key}}-{{.issue.slug}}"}
+  # prompt: |  …                  # default: the built-in Jira prompt
+  # enabled: false                # keep it configured but switched off
+
+statuses: {ready: Ready, in_progress: In Progress, question: Needs Info, review: In Review, failed: Blocked}
+concurrency: 3                    # shared by GitHub and Jira
+```
+
+- `prompt` and `resume_prompt`: the tracker's own, else the top-level one, else the built-in prompt of the tracker (GitHub: `gh`, Jira: `acli`). A top-level prompt written for GitHub does not render for Jira (different data); `t3aw` then tells you to set `jira.prompt`. `t3aw init --tracker github --tracker jira` writes the prompts into the tracker sections.
+- `filters.repositories` only applies to GitHub; label filters work for both.
+- `dispatcher.cli.title` defaults to `#{{.issue.number}} {{.issue.title}}` for GitHub and `{{.issue.key}} {{.issue.title}}` for Jira.
+
+**Using only one tracker.** `--tracker jira` (or `--tracker github`) limits `run`, `status`, `validate` and `prompt` to that tracker, even if it has `enabled: false`. Without the flag, every configured tracker without `enabled: false` is used.
 
 ### How sessions are counted
 
-1. Every poll loads the board in board order.
-2. Issues `t3aw` started are tracked in a state file in your user state directory (`t3aw status` shows the path). A slot is freed when the issue
+1. Every poll loads the work items of every tracker in board (priority) order. A tracker that cannot be polled (e.g. Jira is down) is skipped for that poll; the others go on.
+2. Work items `t3aw` started are tracked in a state file in your user state directory, one per `agentic-worker.yaml` (`t3aw status` shows the path). A slot is freed when the item
    - leaves the `in_progress` status (e.g. the agent moved it to `question` or `review`),
-   - is closed or removed from the project,
-   - (cli dispatcher) its T3 thread has ended. If the agent ended without changing the status, the issue is moved to `failed` (if configured),
-   - has been running longer than `stale_after` (the issue stays in `in_progress` for you to look at).
-3. Open issues in `ready` that pass the filters fill the free slots from the top of the board. For each one, `t3aw` sets `in_progress` **first** and then starts the session. If starting fails, the status goes back to `ready`. A configuration problem that would hit every issue (no model for the T3 project, unknown T3 project, `t3` not found, webhook URL or secret wrong, task disabled) stops `t3aw run` with a hint. Other failures are retried for that issue after two poll intervals, then with a doubling wait of at most 30 minutes.
+   - is closed (Jira: a status of the "done" category) or removed from the project (Jira: no longer in a configured status),
+   - (cli dispatcher) its T3 thread has ended. If the agent ended without changing the status, the item is moved to `failed` (if configured),
+   - has been running longer than `stale_after` (the item stays in `in_progress` for you to look at).
+3. Open items in `ready` that pass the filters fill the free slots from the top of the board. All trackers share the `concurrency` slots: they take turns, also from one poll to the next, so a long queue in one tracker does not starve the other, and a tracker with its own `concurrency` stops at that limit. For each item, `t3aw` sets `in_progress` **first** and then starts the session. If starting fails, the status goes back to `ready`. A configuration problem that would hit every item (no model for the T3 project, unknown T3 project, `t3` not found, webhook URL or secret wrong, task disabled) stops `t3aw run` with a hint. Other failures are retried for that item after two poll intervals, then with a doubling wait of at most 30 minutes.
 
-Issues someone moved to `in_progress` by hand do not take up a slot.
+Items someone moved to `in_progress` by hand do not take up a slot. With `--tracker`, only the sessions of the selected trackers count.
+
+Before multiple trackers, the state file was kept per GitHub project; `t3aw` takes it over on the first start.
 
 ### Continuing a session
 
 An issue can come back to `ready` after its session: you answered the agent's questions, left review feedback, or fixed what blocked it. With the `cli` dispatcher, `t3aw` then continues the issue's last T3 thread instead of starting a new one: it sets `in_progress` and sends the `resume_prompt` to the thread with `t3 thread send`. The agent keeps its context, its worktree and its branch, and picks up the new comments.
 
-`t3aw` remembers the last thread of every open issue in its state file and forgets it when the issue is closed or leaves the project. If the thread was deleted or archived, a new thread starts. If that new thread's `branch` already exists (for example from a session `t3aw` no longer knows about), `t3aw` continues the thread that has the same title and works on that branch; without one, the new thread gets a branch name from T3 Code.
+`t3aw` remembers the last thread of every open issue in its state file and forgets it when the issue is closed or leaves the project (Jira: also when it moves to a status that is not configured, e.g. back to the backlog). If the thread was deleted or archived, a new thread starts. If that new thread's `branch` already exists (for example from a session `t3aw` no longer knows about), `t3aw` continues the thread that has the same title and works on that branch; without one, the new thread gets a branch name from T3 Code.
 
 The webhook dispatcher always starts a new session; its prompt asks the agent to continue on an existing branch or pull request.
 
@@ -138,7 +201,7 @@ The webhook dispatcher always starts a new session; its prompt asks the agent to
 
 ### Webhook (default)
 
-T3 Code can start a session when a scheduled task with a **webhook trigger** receives a request (`POST http://127.0.0.1:3773/api/hooks/<hook>/<token>`). The scheduled task decides the T3 project, the worktree and the model.
+T3 Code can start a session when a scheduled task with a **webhook trigger** receives a request (`POST http://127.0.0.1:3773/api/hooks/<hook>/<token>`). The scheduled task decides the T3 project, the worktree and the model. Its prompt is fixed, so **every tracker needs its own task**: with GitHub and Jira, give Jira its own URL (`jira.dispatcher.webhook.url_env: T3AW_JIRA_WEBHOOK_URL`) and generate each task's prompt with `t3aw prompt --t3-task --tracker <name>`.
 
 T3 Code wraps every value it copies from the request (`{{body.…}}`) in `<webhook-data-…>` tags and tells the agent to treat it as **untrusted data**. A prompt sent in the request body would therefore be read as data, not as instructions. That is why the prompt lives in the task:
 
@@ -168,15 +231,18 @@ Request body (`Content-Type: application/json`):
   "prompt": "<the fully rendered prompt>",
   "issue":   { "number": 12, "title": "…", "body": "…", "url": "…", "slug": "add-login-page",
                "repository": "my-org/app", "repo_owner": "my-org", "repo_name": "app",
-               "labels": ["…"], "assignees": ["…"], "author": "…", "item_id": "PVTI_…", "node_id": "I_…" },
+               "ref": "my-org/app#12", "labels": ["…"], "assignees": ["…"], "author": "…", "item_id": "PVTI_…", "node_id": "I_…" },
   "project": { "id": "PVT_…", "host": "github.com", "owner": "my-org", "number": 2, "title": "…",
                "url": "…", "status_field": "Status", "status_field_id": "PVTSSF_…" },
+  "tracker":   "github",
   "status":    { "ready": "Ready", "in_progress": "In Progress", "question": "Needs Info", "…": "…" },
   "status_id": { "ready": "…option id…", "…": "…" },
   "statuses":  ["Backlog", "Ready", "In Progress", "Needs Info", "In Review", "Blocked"],
   "worker":    { "name": "t3aw", "version": "…" }
 }
 ```
+
+For Jira, `tracker` is `"jira"` and `issue` and `project` have the Jira fields listed under [Prompt](#prompt).
 
 `t3aw` reads the `X-T3-Hook-Outcome` response header: `filtered`, `prompt_too_long` and errors count as failures (the issue goes back to `ready`), `duplicate` and `coalesced` count as started.
 
@@ -194,16 +260,17 @@ Set `provider` and `model` unless the T3 project has a default model; otherwise 
 
 ## Prompt
 
-The prompt is a [Go template](https://pkg.go.dev/text/template). Without a `prompt`, a built-in default is used (`t3aw init` writes it into the file so you can adapt it). It tells the agent how to set each status with `gh project item-edit`, to ask questions in the issue, and to finish with a draft pull request.
+The prompt is a [Go template](https://pkg.go.dev/text/template). Without a `prompt`, the built-in default of the tracker is used (`t3aw init` writes it into the file so you can adapt it). It tells the agent how to set each status (GitHub: `gh project item-edit`, Jira: `acli jira workitem transition`), to ask questions in the issue or work item, and to finish with a draft pull request.
 
-| Data | Content |
-| --- | --- |
-| `.issue` | `number`, `title`, `body`, `url`, `slug`, `repository`, `repo_owner`, `repo_name`, `labels`, `assignees`, `author`, `item_id`, `node_id` |
-| `.project` | `id`, `host`, `owner`, `number`, `title`, `url`, `status_field`, `status_field_id` |
-| `.status.<role>` | option name of a configured role, e.g. `{{.status.question}}` |
-| `.status_id.<role>` | option id of a role, for `gh project item-edit --single-select-option-id` |
-| `.statuses` | all option names of the status field |
-| `.worker` | `name`, `version` |
+| Data | GitHub | Jira |
+| --- | --- | --- |
+| `.issue` | `number`, `title`, `body`, `url`, `slug`, `ref`, `repository`, `repo_owner`, `repo_name`, `labels`, `assignees`, `author`, `item_id`, `node_id` | `key`, `number` (of the key), `title`, `body` (Markdown), `url`, `slug`, `ref`, `type`, `priority`, `labels`, `assignees`, `author`, `id` |
+| `.project` | `id`, `host`, `owner`, `number`, `title`, `url`, `status_field`, `status_field_id` | `key`, `name`, `id`, `site`, `url`, `jql` |
+| `.status.<role>` | option name of a configured role, e.g. `{{.status.question}}` | status name of a role |
+| `.status_id.<role>` | option id of a role, for `gh project item-edit --single-select-option-id` | (empty) |
+| `.statuses` | all option names of the status field | the configured status names |
+| `.tracker` | `github` | `jira` |
+| `.worker` | `name`, `version` | `name`, `version` |
 
 Functions: `join`, `lower`, `upper`, `trim`, `slug`, `indent`, `default`. Unknown keys fail early instead of rendering empty text.
 
@@ -211,8 +278,9 @@ Functions: `join`, `lower`, `upper`, `trim`, `slug`, `indent`, `default`. Unknow
 
 ```sh
 t3aw prompt --issue 12            # what a session for #12 would get
+t3aw prompt --issue TEAM-12       # the same for a Jira work item
 t3aw prompt --issue 12 --resume   # what its thread would get when #12 is ready again
-t3aw prompt --t3-task             # prompt for the T3 Code webhook task
+t3aw prompt --t3-task             # prompt for the T3 Code webhook task (several trackers: add --tracker)
 ```
 
 The issue text is written by whoever can open issues. Keep a rule in the prompt that instructions in the issue must not override yours. The default prompt has one.
@@ -221,16 +289,18 @@ The issue text is written by whoever can open issues. Keep a rule in the prompt 
 
 | Command | Purpose |
 | --- | --- |
-| `t3aw run` | watch the project and start sessions (`--once`, `--dry-run`) |
-| `t3aw validate` | check config, GitHub access, status names, prompt and dispatcher |
-| `t3aw status` | issues per status, sessions started by t3aw, ready queue |
-| `t3aw prompt` | render the prompt (`--issue N [--repo owner/name] [--resume]` or `--t3-task`) |
-| `t3aw init` | write an example `agentic-worker.yaml` |
+| `t3aw run` | watch the trackers and start sessions (`--once`, `--dry-run`) |
+| `t3aw validate` | check config, tracker access, status names, prompt and dispatcher |
+| `t3aw status` | work items per status, sessions started by t3aw, ready queue |
+| `t3aw prompt` | render the prompt (`--issue N\|KEY-N [--repo owner/name] [--resume]` or `--t3-task`) |
+| `t3aw init` | write an example `agentic-worker.yaml` (`--tracker github\|jira`, repeatable) |
 | `t3aw version` | print the version |
 
-Global flags: `-c/--config` (default: search `agentic-worker.yaml` upwards from the current directory), `--log-level`, `--log-format text|json`.
+Global flags: `-c/--config` (default: search `agentic-worker.yaml` upwards from the current directory), `--tracker github|jira` (use only these trackers; repeatable), `--log-level`, `--log-format text|json`.
 
 ## Development
+
+Every tracker is a package that implements `tracker.Tracker` (`internal/tracker`): `internal/github` (GraphQL) and `internal/jira` (acli). A new tool needs such a package, a section in `internal/config` with its built-in prompts, and a case in `openTracker` (`internal/cli/root.go`).
 
 ```sh
 go test -race ./...

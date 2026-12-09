@@ -14,8 +14,10 @@ import (
 	"github.com/u-nik/t3-code-agentic-worker/internal/config"
 	"github.com/u-nik/t3-code-agentic-worker/internal/dispatch"
 	"github.com/u-nik/t3-code-agentic-worker/internal/github"
+	"github.com/u-nik/t3-code-agentic-worker/internal/jira"
 	"github.com/u-nik/t3-code-agentic-worker/internal/prompt"
 	"github.com/u-nik/t3-code-agentic-worker/internal/state"
+	"github.com/u-nik/t3-code-agentic-worker/internal/tracker"
 	"github.com/u-nik/t3-code-agentic-worker/internal/worker"
 )
 
@@ -30,6 +32,7 @@ type globals struct {
 	configPath string
 	logLevel   string
 	logFormat  string
+	trackers   []string
 	build      BuildInfo
 }
 
@@ -38,10 +41,11 @@ func New(build BuildInfo) *cobra.Command {
 	g := &globals{build: build}
 	root := &cobra.Command{
 		Use:   "t3aw",
-		Short: "T3 Code Agentic Worker: start T3 Code sessions for GitHub project issues",
-		Long: `T3 Code Agentic Worker (t3aw) watches a GitHub Project (v2) and starts a
-T3 Code session for every issue that reaches the configured "ready" status,
-up to a configurable number of parallel sessions.
+		Short: "T3 Code Agentic Worker: start T3 Code sessions for GitHub and Jira issues",
+		Long: `T3 Code Agentic Worker (t3aw) watches a GitHub Project (v2), a Jira project
+or both, and starts a T3 Code session for every work item that reaches the
+configured "ready" status, up to a configurable number of parallel sessions
+that all trackers share.
 
 Configuration lives in agentic-worker.yaml in your project. Run "t3aw init"
 to create one.`,
@@ -53,12 +57,13 @@ to create one.`,
 	root.PersistentFlags().StringVarP(&g.configPath, "config", "c", "", "path to agentic-worker.yaml (default: search from the current directory upwards)")
 	root.PersistentFlags().StringVar(&g.logLevel, "log-level", "info", "log level: debug, info, warn, error")
 	root.PersistentFlags().StringVar(&g.logFormat, "log-format", "text", "log format: text or json")
+	root.PersistentFlags().StringSliceVar(&g.trackers, "tracker", nil, "use only these configured trackers: "+strings.Join(config.TrackerNames, ", ")+" (repeatable; default: all enabled)")
 
 	root.AddCommand(
 		newRunCmd(g),
 		newValidateCmd(g),
 		newStatusCmd(g),
-		newInitCmd(),
+		newInitCmd(g),
 		newPromptCmd(g),
 		newVersionCmd(build),
 	)
@@ -100,9 +105,51 @@ func (g *globals) userAgent() string { return "t3aw/" + g.build.Version }
 // env bundles everything commands need after setup.
 type env struct {
 	cfg     *config.Config
-	client  *github.Client
-	project *github.Project
+	sources []*worker.Source
 	log     *slog.Logger
+}
+
+// jiraRun replaces the acli runner in tests.
+var jiraRun jira.RunFunc
+
+// selectTrackers returns the settings of the trackers to use: those named
+// with --tracker, otherwise every enabled one.
+func (g *globals) selectTrackers(cfg *config.Config) ([]config.TrackerSettings, error) {
+	if len(g.trackers) == 0 {
+		var out []config.TrackerSettings
+		for _, t := range cfg.Trackers() {
+			if t.Enabled {
+				out = append(out, t)
+			}
+		}
+		if len(out) == 0 {
+			return nil, fmt.Errorf("every tracker in %s is disabled (enabled: false); enable one or pass --tracker", cfg.Path)
+		}
+		return out, nil
+	}
+	var out []config.TrackerSettings
+	for _, t := range cfg.Trackers() {
+		for _, name := range g.trackers {
+			if strings.EqualFold(strings.TrimSpace(name), t.Name) {
+				out = append(out, t)
+				break
+			}
+		}
+	}
+	for _, name := range g.trackers {
+		if _, ok := cfg.Tracker(strings.ToLower(strings.TrimSpace(name))); !ok {
+			return nil, fmt.Errorf("--tracker %s: not configured in %s (configured: %s)", name, cfg.Path, strings.Join(configured(cfg), ", "))
+		}
+	}
+	return out, nil
+}
+
+func configured(cfg *config.Config) []string {
+	var names []string
+	for _, t := range cfg.Trackers() {
+		names = append(names, t.Name)
+	}
+	return names
 }
 
 func (g *globals) setup(ctx context.Context, log *slog.Logger) (*env, error) {
@@ -110,26 +157,48 @@ func (g *globals) setup(ctx context.Context, log *slog.Logger) (*env, error) {
 	if err != nil {
 		return nil, err
 	}
-	token, err := github.ResolveToken(ctx, cfg.GitHub.Host, cfg.GitHub.TokenEnv)
+	selected, err := g.selectTrackers(cfg)
 	if err != nil {
 		return nil, err
 	}
-	client := github.NewClient(github.GraphQLEndpoint(cfg.GitHub.Host, cfg.GitHub.APIURL), token, g.userAgent())
-	project, err := client.Project(ctx, cfg.GitHub.Host, cfg.GitHub.Owner, cfg.GitHub.Project, cfg.GitHub.StatusField)
-	if err != nil {
-		return nil, err
+	e := &env{cfg: cfg, log: log}
+	for _, ts := range selected {
+		t, err := openTracker(ctx, cfg, ts, g.userAgent())
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", ts.Name, err)
+		}
+		e.sources = append(e.sources, &worker.Source{Tracker: t, Settings: ts})
 	}
-	return &env{cfg: cfg, client: client, project: project, log: log}, nil
+	return e, nil
+}
+
+// openTracker creates the plugin of a configured tracker.
+func openTracker(ctx context.Context, cfg *config.Config, ts config.TrackerSettings, ua string) (tracker.Tracker, error) {
+	switch ts.Name {
+	case config.TrackerGitHub:
+		gh := cfg.GitHub
+		return github.Open(ctx, github.Options{
+			Host: gh.Host, APIURL: gh.APIURL, Owner: gh.Owner, Number: gh.Project,
+			StatusField: gh.StatusField, TokenEnv: gh.TokenEnv, UserAgent: ua, Statuses: ts.Statuses,
+		})
+	case config.TrackerJira:
+		j := cfg.Jira
+		return jira.Open(ctx, jira.Options{
+			Project: j.Project, JQL: j.JQL, OrderBy: j.OrderBy, Site: j.Site,
+			Command: j.Command, Timeout: j.Timeout.Duration, Statuses: ts.Statuses, Run: jiraRun,
+		})
+	}
+	return nil, fmt.Errorf("unknown tracker %q", ts.Name)
 }
 
 func (g *globals) workerInfo() prompt.Worker {
 	return prompt.Worker{Name: "t3aw", Version: g.build.Version}
 }
 
-func newDispatcher(cfg *config.Config, ua string) (dispatch.Dispatcher, error) {
-	switch cfg.Dispatcher.Type {
+func newDispatcher(cfg *config.Config, d config.Dispatcher, ua string) (dispatch.Dispatcher, error) {
+	switch d.Type {
 	case config.DispatcherCLI:
-		c := cfg.Dispatcher.CLI
+		c := d.CLI
 		command, err := dispatch.ResolveCommand(c.Command)
 		if err != nil {
 			return nil, err
@@ -137,7 +206,7 @@ func newDispatcher(cfg *config.Config, ua string) (dispatch.Dispatcher, error) {
 		return dispatch.NewCLI(dispatch.CLI{
 			Command:  command,
 			BaseDir:  c.BaseDir,
-			Project:  cfg.CLIProject(),
+			Project:  cfg.CLIProject(d),
 			Provider: c.Provider,
 			Model:    c.Model,
 			Options:  c.Options,
@@ -145,45 +214,69 @@ func newDispatcher(cfg *config.Config, ua string) (dispatch.Dispatcher, error) {
 			Timeout:  c.Timeout.Duration,
 		}), nil
 	default:
-		url, err := cfg.WebhookURL()
+		url, err := d.WebhookURL()
 		if err != nil {
 			return nil, err
 		}
-		w := cfg.Dispatcher.Webhook
-		return dispatch.NewWebhook(url, cfg.WebhookSecret(), w.SignatureHeader, w.Headers, w.Timeout.Duration, ua)
+		w := d.Webhook
+		return dispatch.NewWebhook(url, d.WebhookSecret(), w.SignatureHeader, w.Headers, w.Timeout.Duration, ua)
 	}
+}
+
+// statePath returns the state file. The default is one file per
+// configuration; the state of a GitHub project from before t3aw supported
+// several trackers is taken over.
+func (g *globals) statePath(cfg *config.Config, log *slog.Logger) (string, error) {
+	if cfg.StateFile != "" {
+		return cfg.StateFile, nil
+	}
+	path, err := state.DefaultPath(cfg.Path)
+	if err != nil {
+		return "", err
+	}
+	if gh := cfg.GitHub; gh != nil {
+		legacy, err := state.LegacyGitHubPath(gh.Host, gh.Owner, gh.Project)
+		if err != nil {
+			return "", err
+		}
+		copied, err := state.Migrate(legacy, path)
+		if err != nil {
+			return "", fmt.Errorf("taking over the state file %s: %w", legacy, err)
+		}
+		if copied {
+			log.Info("took over the state of the GitHub project", "from", legacy, "to", path)
+		}
+	}
+	return path, nil
 }
 
 // newWorker builds a worker. With withDispatcher=false it can only read
 // (status, prompt preview) and needs no webhook URL.
 func (g *globals) newWorker(e *env, withDispatcher, dryRun bool) (*worker.Worker, error) {
-	var disp dispatch.Dispatcher
 	if withDispatcher {
-		var err error
-		if disp, err = newDispatcher(e.cfg, g.userAgent()); err != nil {
-			return nil, err
+		for _, src := range e.sources {
+			disp, err := newDispatcher(e.cfg, src.Settings.Dispatcher, g.userAgent())
+			if err != nil {
+				return nil, fmt.Errorf("%s: %w", src.Name(), err)
+			}
+			src.Dispatcher = disp
 		}
 	}
-	statePath := e.cfg.StateFile
-	if statePath == "" {
-		var err error
-		if statePath, err = state.DefaultPath(e.cfg.GitHub.Host, e.cfg.GitHub.Owner, e.cfg.GitHub.Project); err != nil {
-			return nil, err
-		}
+	statePath, err := g.statePath(e.cfg, e.log)
+	if err != nil {
+		return nil, err
 	}
-	store, err := state.Open(statePath, e.project.URL)
+	store, err := state.Open(statePath, e.cfg.Path)
 	if err != nil {
 		return nil, err
 	}
 	w := &worker.Worker{
-		Config:     e.cfg,
-		Project:    e.project,
-		Board:      e.client,
-		Dispatcher: disp,
-		State:      store,
-		Log:        e.log,
-		Info:       g.workerInfo(),
-		DryRun:     dryRun,
+		Config:  e.cfg,
+		Sources: e.sources,
+		State:   store,
+		Log:     e.log,
+		Info:    g.workerInfo(),
+		DryRun:  dryRun,
 	}
 	if err := w.Init(); err != nil {
 		return nil, err
