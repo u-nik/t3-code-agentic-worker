@@ -46,6 +46,48 @@ func TestStoreRoundTrip(t *testing.T) {
 	}
 }
 
+func TestReleaseRemembersSession(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.json")
+	s, err := Open(path, "p")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = s.Put(&Claim{ItemID: "a", SessionID: "th-a", Trackable: true})
+	_ = s.Put(&Claim{ItemID: "b", SessionID: "th-b"})
+	_ = s.Put(&Claim{ItemID: "c"})
+	if err := s.Release("a"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Release("b"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Delete("c"); err != nil { // never started: nothing to remember
+		t.Fatal(err)
+	}
+	if s.Len() != 0 {
+		t.Errorf("released claims must not count, len = %d", s.Len())
+	}
+	re, err := Open(path, "p")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if prev, ok := re.Previous("a"); !ok || prev.SessionID != "th-a" || !prev.Trackable {
+		t.Errorf("previous(a) = %+v, %v", prev, ok)
+	}
+	if _, ok := re.Previous("c"); ok {
+		t.Error("a deleted claim must not be remembered")
+	}
+	if err := re.Prune(func(id string) bool { return id == "a" }); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := re.Previous("b"); ok {
+		t.Error("prune must forget b")
+	}
+	if _, ok := re.Previous("a"); !ok {
+		t.Error("prune must keep a")
+	}
+}
+
 func TestCorruptFile(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "state.json")
 	if err := os.WriteFile(path, []byte("{nope"), 0o644); err != nil {

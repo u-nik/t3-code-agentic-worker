@@ -111,6 +111,9 @@ func newValidateCmd(g *globals) *cobra.Command {
 			if _, err := prompt.Render("prompt", e.cfg.Prompt, sample); err != nil {
 				return err
 			}
+			if _, err := prompt.Render("resume_prompt", e.cfg.ResumePrompt, sample); err != nil {
+				return err
+			}
 			fmt.Fprintln(out, "prompt:      ok")
 			disp, err := newDispatcher(e.cfg, g.userAgent())
 			if err != nil {
@@ -232,13 +235,15 @@ func newInitCmd() *cobra.Command {
 func newPromptCmd(g *globals) *cobra.Command {
 	var issue int
 	var repo string
-	var t3Task bool
+	var t3Task, resume bool
 	cmd := &cobra.Command{
 		Use:   "prompt",
 		Short: "Render the prompt for an issue, or the prompt for a T3 Code webhook task",
 		Long: `Render the configured prompt.
 
   t3aw prompt --issue 12          the prompt a session for issue #12 would get
+  t3aw prompt --issue 12 --resume the message its earlier session would get when
+                                  #12 comes back to ready (cli dispatcher)
   t3aw prompt --t3-task           a prompt to paste into a T3 Code scheduled task
                                   with a webhook trigger
 
@@ -251,6 +256,9 @@ whenever you change the prompt.`,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if (issue == 0) == !t3Task {
 				return errors.New("pass either --issue <number> or --t3-task")
+			}
+			if resume && issue == 0 {
+				return errors.New("--resume needs --issue <number>")
 			}
 			log, err := g.logger(cmd.ErrOrStderr())
 			if err != nil {
@@ -272,16 +280,17 @@ whenever you change the prompt.`,
 				_, err = io.WriteString(cmd.OutOrStdout(), text)
 				return err
 			}
-			return renderIssuePrompt(cmd.Context(), cmd.OutOrStdout(), g, e, issue, repo)
+			return renderIssuePrompt(cmd.Context(), cmd.OutOrStdout(), g, e, issue, repo, resume)
 		},
 	}
 	cmd.Flags().IntVar(&issue, "issue", 0, "issue number on the project board")
 	cmd.Flags().StringVar(&repo, "repo", "", "owner/name, when several repositories on the board have that issue number")
 	cmd.Flags().BoolVar(&t3Task, "t3-task", false, "render the prompt for a T3 Code webhook task")
+	cmd.Flags().BoolVar(&resume, "resume", false, "render the resume prompt instead (with --issue)")
 	return cmd
 }
 
-func renderIssuePrompt(ctx context.Context, out io.Writer, g *globals, e *env, number int, repo string) error {
+func renderIssuePrompt(ctx context.Context, out io.Writer, g *globals, e *env, number int, repo string, resume bool) error {
 	w, err := g.newWorker(e, false, false)
 	if err != nil {
 		return err
@@ -311,7 +320,11 @@ func renderIssuePrompt(ctx context.Context, out io.Writer, g *globals, e *env, n
 	if err != nil {
 		return err
 	}
-	_, err = io.WriteString(out, req.Prompt)
+	text := req.Prompt
+	if resume {
+		text = req.ResumePrompt
+	}
+	_, err = io.WriteString(out, text)
 	return err
 }
 
