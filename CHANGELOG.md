@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.4.1](https://github.com/u-nik/t3-code-agentic-worker/compare/v0.4.0...v0.4.1) (2026-12-09)
+
+
+### Bug Fixes
+
+* keep the slot while the agent's thread still works on its pull request ([b2c1a5c](https://github.com/u-nik/t3-code-agentic-worker/commit/b2c1a5c2b16e04f04b2860a90b3a21cb36957788))
+
+
+### Documentation
+
+* add logo, banner and diagrams to the README ([7086f33](https://github.com/u-nik/t3-code-agentic-worker/commit/7086f3364a4a2b3fda9aef5b2e7e1772a2c78a10))
+* address review comments on the README and diagrams ([0687c86](https://github.com/u-nik/t3-code-agentic-worker/commit/0687c86cfce7e2b67e5dedff5c78c91b499a9f06))
+* give Jira its own webhook URL and require the prompts' roles ([66272a1](https://github.com/u-nik/t3-code-agentic-worker/commit/66272a125516773d6c589c65b9c66bc6d36e3562))
+
 ## [0.4.0](https://github.com/u-nik/t3-code-agentic-worker/compare/v0.3.0...v0.4.0) (2026-12-09)
 
 
