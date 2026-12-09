@@ -381,11 +381,11 @@ def overview_svg():
     )
 
 
-def status_box(x, y, name, role, color, w=160, role_size=13):
+def status_box(x, y, name, role, color, w=160):
     out = box(x, y, w, 56, stroke=color)
     out += [f'<rect x="{x + 14}" y="{y + 15}" width="10" height="10" fill="{color}"/>']
     out += text(x + 32, y + 25, name, size=15, bold=True)
-    out += text(x + 32, y + 44, role, size=role_size, fill=MUTED)
+    out += text(x + 32, y + 44, role, size=13, fill=MUTED)
     return out
 
 
@@ -400,8 +400,8 @@ def lifecycle_svg():
     b += status_box(40, 184, "Ready", "ready", BLUE, w=130)
     b += status_box(296, 184, "In Progress", "in_progress", AMBER, w=164)
     b += status_box(700, 88, "Needs Info", "question", VIOLET)
-    b += status_box(700, 184, "In Review", "review, optional", GREEN, role_size=12)
-    b += status_box(700, 280, "Blocked", "failed, optional", RED, role_size=12)
+    b += status_box(700, 184, "In Review", "review", GREEN)
+    b += status_box(700, 280, "Blocked", "failed", RED)
 
     # Ready -> In Progress
     b += arrow([(170, 212), (296, 212)], AMBER)
