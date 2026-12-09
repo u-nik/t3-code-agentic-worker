@@ -54,5 +54,5 @@
 <text x="760" y="334" font-size="13" fill="#a3abc2">one per issue</text>
 <polyline points="836,356 836,404 100,404 100,356" fill="none" stroke="#eef1f7" stroke-width="2"/>
 <path d="M100,355H96V353H92V351H88V361H92V359H96V357H100Z" fill="#eef1f7" transform="rotate(270 100 356)"/>
-<text x="468" y="396" font-size="12" fill="#eef1f7" text-anchor="middle">thread show: ended, still In Progress? → failed, slot freed</text>
+<text x="468" y="396" font-size="12" fill="#eef1f7" text-anchor="middle">thread show: ended, still In Progress? → slot freed, failed if set</text>
 </svg>

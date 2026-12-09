@@ -297,7 +297,7 @@
 <path d="M728,276H888V280H892V284H896V344H892V348H888V352H728V348H724V344H720V284H724V280H728Z" fill="#0b0d16"/>
 <path d="M724,272H884V276H888V280H892V340H888V344H884V348H724V344H720V340H716V280H720V276H724Z" fill="#1a2a3a" stroke="#7ef3ff" stroke-width="2"/>
 <text x="730" y="298" font-size="15" fill="#eef1f7" font-weight="700">agent session</text>
-<text x="730" y="318" font-size="13" fill="#a3abc2">own worktree</text>
+<text x="730" y="318" font-size="13" fill="#a3abc2">worktree if set up</text>
 <text x="730" y="336" font-size="13" fill="#a3abc2">→ draft PR</text>
 <polyline points="892,134 914,134 914,312 892,312" fill="none" stroke="#a3abc2" stroke-width="2"/>
 <path d="M892,311H888V309H884V307H880V317H884V315H888V313H892Z" fill="#a3abc2" transform="rotate(180 892 312)"/>

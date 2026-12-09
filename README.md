@@ -42,7 +42,7 @@ The status names come from your board; `t3aw` only knows them by their role (`re
 | `t3aw` | `ready` → `in_progress` | a slot is free; back to `ready` if the session could not be started |
 | agent | `in_progress` → `question` | it needs an answer; the questions are in an issue comment |
 | agent | `in_progress` → `review` | its draft pull request is open |
-| agent, `t3aw` | `in_progress` → `failed` | the agent is blocked, or (`cli` dispatcher) its thread ended without a status change |
+| agent, `t3aw` | `in_progress` → `failed` | the agent is blocked, or (`cli` dispatcher) its thread ended without a status change; only if a `failed` status is configured |
 | you | any of them → `ready` | you answered, reviewed or unblocked it; the work continues |
 
 An issue only takes up a slot while it is in `in_progress`.
@@ -66,15 +66,16 @@ go install github.com/u-nik/t3-code-agentic-worker/cmd/t3aw@latest
 
 ## Quick start
 
+Set up the [dispatcher](#dispatchers) before `t3aw validate`, which checks it too. The default webhook dispatcher needs a scheduled task in T3 Code and its URL; the `cli` dispatcher needs T3 Code on the same machine.
+
 ```sh
 cd my-repo
 t3aw init          # writes agentic-worker.yaml (Jira: --tracker jira, both: --tracker github --tracker jira)
 $EDITOR agentic-worker.yaml
-t3aw validate      # checks the project, the status names and the prompt
+export T3AW_WEBHOOK_URL=…   # webhook dispatcher: the URL of the T3 Code task (or set it in agentic-worker.local.yaml)
+t3aw validate      # checks the project, the status names, the prompt and the dispatcher
 t3aw run           # starts the watcher (Ctrl+C to stop)
 ```
-
-Before the first `t3aw run`, set up the [dispatcher](#dispatchers): for the default webhook dispatcher, that is a scheduled task in T3 Code.
 
 ### GitHub token
 
@@ -217,7 +218,7 @@ concurrency: 3                    # shared by GitHub and Jira
    - (cli dispatcher) its T3 thread has ended. If the agent ended without changing the status, the item is moved to `failed` (if configured),
    - has been running longer than `stale_after` (the item stays in `in_progress` for you to look at).
 3. Open items in `ready` that pass the filters fill the free slots from the top of the board. All trackers share the `concurrency` slots and take turns, also from one poll to the next, so a long queue in one tracker does not starve the other. A tracker with its own `concurrency` stops at that limit.
-4. For each item, `t3aw` sets `in_progress` **first** and then starts the session. If starting fails, the status goes back to `ready`, and that item is retried after two poll intervals, then with a doubling wait of at most 30 minutes. A configuration problem that would hit every item (no model for the T3 project, unknown T3 project, `t3` not found, wrong webhook URL or secret, task disabled) stops `t3aw run` with a hint instead.
+4. For each item, `t3aw` sets `in_progress` **first** and then starts the session. If starting fails, the status goes back to `ready`, and that item is retried after two poll intervals, then with a doubling wait of at most 30 minutes. If the tracker also rejects the move back to `ready`, `t3aw` logs `could not revert status to ready` and the item stays in `in_progress` without a slot; move it back to `ready` yourself to have it picked up again. A configuration problem that would hit every item (no model for the T3 project, unknown T3 project, `t3` not found, wrong webhook URL or secret, task disabled) stops `t3aw run` with a hint instead.
 
 Items someone moved to `in_progress` by hand do not take up a slot. With `--tracker`, only the sessions of the selected trackers count.
 
