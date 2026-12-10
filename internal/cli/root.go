@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -253,16 +254,59 @@ func (g *globals) statePath(cfg *config.Config, log *slog.Logger) (string, error
 	return path, nil
 }
 
+func (g *globals) addDispatchers(e *env) error {
+	for _, src := range e.sources {
+		disp, err := newDispatcher(e.cfg, src.Settings.Dispatcher, g.userAgent())
+		if err != nil {
+			return fmt.Errorf("%s: %w", src.Name(), err)
+		}
+		src.Dispatcher = disp
+	}
+	return nil
+}
+
+// configReloader returns a worker.Reload function: before every poll it
+// compares the configuration files with what was loaded and, when they
+// changed, loads them again and builds new sources with their dispatchers.
+// The state file stays the one opened at startup.
+func (g *globals) configReloader(e *env) func(context.Context) (*config.Config, []*worker.Source, error) {
+	g.configPath = e.cfg.Path
+	stateFile, workerID := e.cfg.StateFile, e.cfg.WorkerID
+	last := configContent(e.cfg.Path)
+	return func(ctx context.Context) (*config.Config, []*worker.Source, error) {
+		cur := configContent(g.configPath)
+		if cur == last {
+			return nil, nil, nil
+		}
+		last = cur // a broken file is reported once, not on every poll
+		ne, err := g.setup(ctx, e.log)
+		if err != nil {
+			return nil, nil, err
+		}
+		if err := g.addDispatchers(ne); err != nil {
+			return nil, nil, err
+		}
+		if ne.cfg.StateFile != stateFile || ne.cfg.WorkerID != workerID {
+			e.log.Warn("state_file and worker_id changes take effect after a restart", "state_file", stateFile, "worker_id", workerID)
+		}
+		return ne.cfg, ne.sources, nil
+	}
+}
+
+// configContent returns the content of the configuration file and its local
+// override; a missing file counts as empty.
+func configContent(path string) string {
+	main, _ := os.ReadFile(path)
+	local, _ := os.ReadFile(filepath.Join(filepath.Dir(path), config.LocalFileName))
+	return string(main) + "\x00" + string(local)
+}
+
 // newWorker builds a worker. With withDispatcher=false it can only read
 // (status, prompt preview) and needs no webhook URL.
 func (g *globals) newWorker(e *env, withDispatcher, dryRun bool) (*worker.Worker, error) {
 	if withDispatcher {
-		for _, src := range e.sources {
-			disp, err := newDispatcher(e.cfg, src.Settings.Dispatcher, g.userAgent())
-			if err != nil {
-				return nil, fmt.Errorf("%s: %w", src.Name(), err)
-			}
-			src.Dispatcher = disp
+		if err := g.addDispatchers(e); err != nil {
+			return nil, err
 		}
 	}
 	statePath, err := g.statePath(e.cfg, e.log)

@@ -805,3 +805,39 @@ func TestJiraPin(t *testing.T) {
 		t.Errorf("labels = %v", got)
 	}
 }
+
+func TestReloadTakesOverChangedConfig(t *testing.T) {
+	board := &fakeBoard{items: []github.Item{issue("a", 1, "Ready"), issue("b", 2, "Ready")}}
+	d := &fakeDispatcher{}
+	w := newWorker(t, "concurrency: 1\nprompt: old {{.issue.title}}\n", board, nil, d)
+	next := newWorker(t, "concurrency: 2\nprompt: new {{.issue.title}}\n", board, nil, d)
+	broken := next.Sources[0].Settings
+	broken.Prompt = "{{.issue.nope}}"
+
+	var reloads []func() (*config.Config, []*Source, error)
+	w.Reload = func(context.Context) (*config.Config, []*Source, error) {
+		f := reloads[0]
+		reloads = reloads[1:]
+		return f()
+	}
+	reloads = append(reloads,
+		func() (*config.Config, []*Source, error) { return nil, nil, nil },
+		func() (*config.Config, []*Source, error) { return nil, nil, errors.New("bad yaml") },
+		func() (*config.Config, []*Source, error) {
+			return next.Config, []*Source{{Tracker: next.Sources[0].Tracker, Settings: broken, Dispatcher: d}}, nil
+		},
+		func() (*config.Config, []*Source, error) { return next.Config, next.Sources, nil },
+	)
+	for range 3 {
+		if w.reload(context.Background()) || w.Config.Concurrency != 1 {
+			t.Fatal("unchanged, unloadable or unrenderable config must keep the previous one")
+		}
+	}
+	if !w.reload(context.Background()) || w.Config.Concurrency != 2 {
+		t.Fatal("changed config not taken over")
+	}
+	res, err := w.Tick(context.Background())
+	if err != nil || len(res.Started) != 2 || !strings.HasPrefix(d.reqs[0].Prompt, "new ") {
+		t.Fatalf("res %+v err %v prompt %q", res, err, d.reqs[0].Prompt)
+	}
+}

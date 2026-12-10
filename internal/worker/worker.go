@@ -46,6 +46,10 @@ type Worker struct {
 	// ClaimDelay is the wait between pinning a new work item and checking
 	// that no other worker pinned it too (see pin).
 	ClaimDelay time.Duration
+	// Reload, if set, is called before every poll cycle of Run. When the
+	// configuration files changed since the last call, it returns the new
+	// configuration and sources; otherwise nil.
+	Reload func(ctx context.Context) (*config.Config, []*Source, error)
 
 	backoff map[string]retry // item id -> retry state after failed starts
 	turn    int              // index of the source whose turn it is to start next
@@ -151,6 +155,9 @@ func (w *Worker) Run(ctx context.Context) error {
 	ticker := time.NewTicker(w.Config.PollInterval.Duration)
 	defer ticker.Stop()
 	for {
+		if w.reload(ctx) {
+			ticker.Reset(w.Config.PollInterval.Duration)
+		}
 		if _, err := w.Tick(ctx); err != nil {
 			if ctx.Err() != nil {
 				return nil
@@ -169,6 +176,39 @@ func (w *Worker) Run(ctx context.Context) error {
 		case <-ticker.C:
 		}
 	}
+}
+
+// reload takes over a changed configuration. If it cannot be loaded or its
+// templates do not render, the worker goes on with the previous one.
+func (w *Worker) reload(ctx context.Context) bool {
+	if w.Reload == nil {
+		return false
+	}
+	cfg, sources, err := w.Reload(ctx)
+	if err == nil && cfg == nil {
+		return false
+	}
+	if err == nil {
+		old := w.Sources
+		w.Sources = sources
+		for _, src := range sources {
+			if err = w.checkTemplates(src); err != nil {
+				break
+			}
+		}
+		if err != nil {
+			w.Sources = old
+		}
+	}
+	if err != nil {
+		w.Log.Error("configuration changed but cannot be used; keeping the previous one", "err", err)
+		return false
+	}
+	w.Config = cfg
+	w.turn %= len(sources)
+	w.Log.Info("configuration reloaded", "trackers", len(sources), "concurrency", cfg.Concurrency,
+		"interval", cfg.PollInterval.String())
+	return true
 }
 
 // queue holds the ready items of one source during a tick.

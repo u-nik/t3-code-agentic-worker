@@ -39,7 +39,11 @@ then calls the dispatcher. A slot is freed when the item leaves "in_progress"
 (e.g. the agent moved it to "question" or "review"), when it is closed or done,
 or (cli dispatcher) when the T3 Code thread has ended. With the cli dispatcher,
 an item that left "in_progress" keeps its slot while its thread still works,
-for example on the checks and AI reviews of its pull request.`,
+for example on the checks and AI reviews of its pull request.
+
+Changes to agentic-worker.yaml and agentic-worker.local.yaml are taken over
+before the next poll; an invalid change is logged and the previous
+configuration stays in use.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
@@ -68,6 +72,7 @@ for example on the checks and AI reviews of its pull request.`,
 				}
 				return nil
 			}
+			w.Reload = g.configReloader(e)
 			return w.Run(ctx)
 		},
 	}
