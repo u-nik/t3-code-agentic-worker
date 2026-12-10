@@ -2,8 +2,11 @@ package cli
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -445,5 +448,40 @@ func TestTakesOverLegacyStateFile(t *testing.T) {
 	newPath, _ := state.DefaultPath(cfgPath)
 	if !strings.Contains(out, "Sessions started by t3aw: 1 of 2") || !strings.Contains(out, "acme/app#1") || !strings.Contains(out, newPath) {
 		t.Errorf("the running session must survive the upgrade:\n%s", out)
+	}
+}
+
+func TestConfigReloaderRetriesFailedChange(t *testing.T) {
+	dir, _, jf, _ := setupWith(t, config.TrackerJira)
+	path := filepath.Join(dir, config.FileName)
+	g := &globals{configPath: path, build: BuildInfo{Version: "test"}}
+	e, err := g.setup(context.Background(), slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	original, _ := os.ReadFile(path)
+	reload := g.configReloader(e, configContent(path))
+	if cfg, _, err := reload(context.Background()); cfg != nil || err != nil {
+		t.Fatalf("unchanged config reloaded: %v %v", cfg, err)
+	}
+
+	changed := strings.Replace(string(original), "concurrency: 2", "concurrency: 3", 1)
+	if err := os.WriteFile(path, []byte(changed), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	jiraRun = func(context.Context, string, ...string) ([]byte, error) { return nil, errors.New("acli down") }
+	if _, _, err := reload(context.Background()); err == nil {
+		t.Fatal("expected the outage to be reported")
+	}
+	if cfg, _, err := reload(context.Background()); cfg != nil || err != nil {
+		t.Fatalf("the same failure must be reported once: %v %v", cfg, err)
+	}
+	jiraRun = jf.Run
+	cfg, sources, err := reload(context.Background())
+	if err != nil || cfg == nil || cfg.Concurrency != 3 || len(sources) != 1 || sources[0].Dispatcher == nil {
+		t.Fatalf("change not taken over after the outage: %v %v", cfg, err)
+	}
+	if cfg, _, err := reload(context.Background()); cfg != nil || err != nil {
+		t.Fatalf("adopted config reloaded again: %v %v", cfg, err)
 	}
 }

@@ -26,6 +26,10 @@ type Source struct {
 	Settings config.TrackerSettings
 	// Dispatcher starts the sessions; nil for read-only use (status, prompt).
 	Dispatcher dispatch.Dispatcher
+
+	// draining is set when a reload removed the tracker: it starts nothing
+	// but its sessions keep their slots until they are over.
+	draining bool
 }
 
 // Name returns the tracker's name.
@@ -46,9 +50,16 @@ type Worker struct {
 	// ClaimDelay is the wait between pinning a new work item and checking
 	// that no other worker pinned it too (see pin).
 	ClaimDelay time.Duration
+	// Reload, if set, is called before every poll cycle of Run. When the
+	// configuration files changed since the last call, it returns the new
+	// configuration and sources; otherwise nil.
+	Reload func(ctx context.Context) (*config.Config, []*Source, error)
 
-	backoff map[string]retry // item id -> retry state after failed starts
-	turn    int              // index of the source whose turn it is to start next
+	// observers check the sessions of dispatchers a reload replaced, by
+	// dispatcher name, so that sessions they started keep their slots.
+	observers map[string]dispatch.SessionTracker
+	backoff   map[string]retry // item id -> retry state after failed starts
+	turn      int              // index of the source whose turn it is to start next
 }
 
 // retry tracks failed start attempts of one item.
@@ -151,6 +162,9 @@ func (w *Worker) Run(ctx context.Context) error {
 	ticker := time.NewTicker(w.Config.PollInterval.Duration)
 	defer ticker.Stop()
 	for {
+		if w.reload(ctx) {
+			ticker.Reset(w.Config.PollInterval.Duration)
+		}
 		if _, err := w.Tick(ctx); err != nil {
 			if ctx.Err() != nil {
 				return nil
@@ -169,6 +183,51 @@ func (w *Worker) Run(ctx context.Context) error {
 		case <-ticker.C:
 		}
 	}
+}
+
+// reload takes over a changed configuration. If it cannot be loaded or its
+// templates do not render, the worker goes on with the previous one.
+func (w *Worker) reload(ctx context.Context) bool {
+	if w.Reload == nil {
+		return false
+	}
+	cfg, sources, err := w.Reload(ctx)
+	if err == nil && cfg == nil {
+		return false
+	}
+	old := w.Sources
+	if err == nil {
+		w.Sources = sources
+		for _, src := range sources {
+			if err = w.checkTemplates(src); err != nil {
+				break
+			}
+		}
+		w.Sources = old
+	}
+	if err != nil {
+		w.Log.Error("configuration changed but cannot be used; keeping the previous one", "err", err)
+		return false
+	}
+	for _, src := range old {
+		if st, ok := src.Dispatcher.(dispatch.SessionTracker); ok {
+			if w.observers == nil {
+				w.observers = map[string]dispatch.SessionTracker{}
+			}
+			w.observers[src.Dispatcher.Name()] = st
+		}
+		if !slices.ContainsFunc(sources, func(s *Source) bool { return s.Name() == src.Name() }) && len(w.Claims(src)) > 0 {
+			src.draining = true
+			sources = append(sources, src)
+			w.Log.Info("tracker removed from the configuration; its sessions keep their slots until they are over", "tracker", src.Name())
+		}
+	}
+	w.Config = cfg
+	w.Sources = sources
+	w.turn %= len(sources)
+	w.Log.Info("configuration reloaded", "trackers", len(sources), "concurrency", cfg.Concurrency,
+		"interval", cfg.PollInterval.String())
+	return true
 }
 
 // queue holds the ready items of one source during a tick.
@@ -197,6 +256,9 @@ func (w *Worker) Tick(ctx context.Context) (TickResult, error) {
 		}
 		res.Released = append(res.Released, w.reconcile(ctx, src, byID)...)
 		w.forgetFinished(src, byID)
+		if src.draining {
+			continue
+		}
 		ready := w.Candidates(src, items)
 		res.Ready += len(ready)
 		queues = append(queues, &queue{src: src, index: i, items: ready, free: w.sourceFree(src)})
@@ -212,6 +274,8 @@ func (w *Worker) Tick(ctx context.Context) (TickResult, error) {
 		w.Log.Debug("poll", "running", res.Running, "ready", res.Ready, "free", max(free, 0))
 	}
 	res.Running = w.Running()
+	w.Sources = slices.DeleteFunc(w.Sources, func(s *Source) bool { return s.draining && len(w.Claims(s)) == 0 })
+	w.turn %= len(w.Sources)
 	return res, errors.Join(errs...)
 }
 
@@ -374,10 +438,10 @@ func (w *Worker) now() time.Time {
 // reconcile releases the claims of a source whose sessions are over.
 func (w *Worker) reconcile(ctx context.Context, src *Source, byID map[string]tracker.Item) []string {
 	inProgress := src.Tracker.Statuses().Names[config.RoleInProgress]
-	sessions, _ := src.Dispatcher.(dispatch.SessionTracker)
 	var released []string
 	for _, c := range w.Claims(src) {
 		it, ok := byID[c.ItemID]
+		sessions := w.sessionTracker(src, c)
 		tracked := sessions != nil && c.Trackable && c.SessionID != ""
 		reason := ""
 		switch {
@@ -423,6 +487,15 @@ func (w *Worker) reconcile(ctx context.Context, src *Source, byID map[string]tra
 		w.Log.Info("session finished, slot released", "issue", c.IssueRef, "reason", reason)
 	}
 	return released
+}
+
+// sessionTracker returns what checks the session of a claim: the source's
+// dispatcher, or the one that started the session if a reload replaced it.
+func (w *Worker) sessionTracker(src *Source, c *state.Claim) dispatch.SessionTracker {
+	if st, ok := src.Dispatcher.(dispatch.SessionTracker); ok && src.Dispatcher.Name() == c.Dispatcher {
+		return st
+	}
+	return w.observers[c.Dispatcher]
 }
 
 // forgetFinished drops the previous sessions of a source's items that cannot

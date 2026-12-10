@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -87,17 +88,24 @@ func (g *globals) logger(w io.Writer) (*slog.Logger, error) {
 }
 
 func (g *globals) loadConfig() (*config.Config, error) {
-	path := g.configPath
-	if path == "" {
-		wd, err := os.Getwd()
-		if err != nil {
-			return nil, err
-		}
-		if path, err = config.Find(wd); err != nil {
-			return nil, err
-		}
+	path, err := g.findConfig()
+	if err != nil {
+		return nil, err
 	}
 	return config.Load(path)
+}
+
+// findConfig returns --config, or the agentic-worker.yaml found from the
+// current directory upwards.
+func (g *globals) findConfig() (string, error) {
+	if g.configPath != "" {
+		return g.configPath, nil
+	}
+	wd, err := os.Getwd()
+	if err != nil {
+		return "", err
+	}
+	return config.Find(wd)
 }
 
 func (g *globals) userAgent() string { return "t3aw/" + g.build.Version }
@@ -253,16 +261,67 @@ func (g *globals) statePath(cfg *config.Config, log *slog.Logger) (string, error
 	return path, nil
 }
 
+func (g *globals) addDispatchers(e *env) error {
+	for _, src := range e.sources {
+		disp, err := newDispatcher(e.cfg, src.Settings.Dispatcher, g.userAgent())
+		if err != nil {
+			return fmt.Errorf("%s: %w", src.Name(), err)
+		}
+		src.Dispatcher = disp
+	}
+	return nil
+}
+
+// configReloader returns a worker.Reload function: before every poll it
+// compares the configuration files with what was loaded and, when they
+// changed, loads them again and builds new sources with their dispatchers.
+// loaded is the content read before e was set up. A change that fails to
+// load is retried on every poll, since the cause may be a passing tracker
+// outage, but reported only once. The state file and worker id stay the
+// ones from startup.
+func (g *globals) configReloader(e *env, loaded string) func(context.Context) (*config.Config, []*worker.Source, error) {
+	g.configPath = e.cfg.Path
+	stateFile, workerID := e.cfg.StateFile, e.cfg.WorkerID
+	last, failed := loaded, ""
+	return func(ctx context.Context) (*config.Config, []*worker.Source, error) {
+		cur := configContent(g.configPath)
+		if cur == last {
+			return nil, nil, nil
+		}
+		ne, err := g.setup(ctx, e.log)
+		if err == nil {
+			err = g.addDispatchers(ne)
+		}
+		if err != nil {
+			if cur == failed {
+				e.log.Debug("changed configuration still cannot be loaded", "err", err)
+				return nil, nil, nil
+			}
+			failed = cur
+			return nil, nil, err
+		}
+		last, failed = cur, ""
+		if ne.cfg.StateFile != stateFile || ne.cfg.WorkerID != workerID {
+			e.log.Warn("state_file and worker_id changes take effect after a restart", "state_file", stateFile, "worker_id", workerID)
+		}
+		return ne.cfg, ne.sources, nil
+	}
+}
+
+// configContent returns the content of the configuration file and its local
+// override; a missing file counts as empty.
+func configContent(path string) string {
+	main, _ := os.ReadFile(path)
+	local, _ := os.ReadFile(filepath.Join(filepath.Dir(path), config.LocalFileName))
+	return string(main) + "\x00" + string(local)
+}
+
 // newWorker builds a worker. With withDispatcher=false it can only read
 // (status, prompt preview) and needs no webhook URL.
 func (g *globals) newWorker(e *env, withDispatcher, dryRun bool) (*worker.Worker, error) {
 	if withDispatcher {
-		for _, src := range e.sources {
-			disp, err := newDispatcher(e.cfg, src.Settings.Dispatcher, g.userAgent())
-			if err != nil {
-				return nil, fmt.Errorf("%s: %w", src.Name(), err)
-			}
-			src.Dispatcher = disp
+		if err := g.addDispatchers(e); err != nil {
+			return nil, err
 		}
 	}
 	statePath, err := g.statePath(e.cfg, e.log)
