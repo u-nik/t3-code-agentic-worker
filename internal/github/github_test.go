@@ -155,6 +155,70 @@ func TestSetStatusAndBody(t *testing.T) {
 	}
 }
 
+func TestBlockers(t *testing.T) {
+	cases := []struct {
+		name, response string
+		want           []string
+	}{
+		{"open and closed blockers", `{"data":{"node":{"issueDependenciesSummary":{"blockedBy":1,"totalBlockedBy":2},
+			"blockedBy":{"nodes":[{"number":44,"state":"OPEN","repository":{"nameWithOwner":"acme/app"}},
+				{"number":7,"state":"CLOSED","repository":{"nameWithOwner":"acme/lib"}}]}}}}`,
+			[]string{"acme/app#44"}},
+		{"all blockers closed", `{"data":{"node":{"issueDependenciesSummary":{"blockedBy":0,"totalBlockedBy":1},
+			"blockedBy":{"nodes":[{"number":7,"state":"CLOSED","repository":{"nameWithOwner":"acme/lib"}}]}}}}`,
+			nil},
+		{"no blockers", `{"data":{"node":{"issueDependenciesSummary":{"blockedBy":0,"totalBlockedBy":0},"blockedBy":{"nodes":[]}}}}`,
+			nil},
+		// A blocker in a repository the token cannot read is not listed;
+		// only the summary counts it.
+		{"blocker not visible", `{"data":{"node":{"issueDependenciesSummary":{"blockedBy":2,"totalBlockedBy":2},
+			"blockedBy":{"nodes":[{"number":44,"state":"OPEN","repository":{"nameWithOwner":"acme/app"}},null]}}},
+			"errors":[{"type":"FORBIDDEN","message":"Resource not accessible","path":["node","blockedBy","nodes",1]}]}`,
+			[]string{"acme/app#44", "1 more not visible to the token"}},
+	}
+	for _, tc := range cases {
+		c := server(t, func(q gql) string {
+			if q.Variables["id"] != "I45" || !strings.Contains(q.Query, "blockedBy(first: $first)") {
+				t.Errorf("%s: query %s %v", tc.name, q.Query, q.Variables)
+			}
+			return tc.response
+		})
+		got, err := c.Blockers(context.Background(), "I45")
+		if err != nil {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+		if strings.Join(got, "|") != strings.Join(tc.want, "|") {
+			t.Errorf("%s: got %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestBlockersErrors(t *testing.T) {
+	c := server(t, func(gql) string {
+		return `{"errors":[{"type":"RATE_LIMITED","message":"API rate limit exceeded"}]}`
+	})
+	if _, err := c.Blockers(context.Background(), "I1"); err == nil || !strings.Contains(err.Error(), "rate limit") {
+		t.Fatalf("got %v", err)
+	}
+
+	// GitHub Enterprise Server without issue dependencies: no blockers, and
+	// the query is not sent again.
+	calls := 0
+	c = server(t, func(gql) string {
+		calls++
+		return `{"errors":[{"path":["query","node","... on Issue","blockedBy"],"extensions":{"code":"undefinedField","typeName":"Issue","fieldName":"blockedBy"},
+			"message":"Field 'blockedBy' doesn't exist on type 'Issue'"}]}`
+	})
+	for range 2 {
+		if got, err := c.Blockers(context.Background(), "I1"); err != nil || got != nil {
+			t.Fatalf("got %v, %v", got, err)
+		}
+	}
+	if calls != 1 {
+		t.Errorf("calls = %d", calls)
+	}
+}
+
 func TestResolveTokenFromEnv(t *testing.T) {
 	t.Setenv("MY_TOKEN", "abc")
 	tok, err := ResolveToken(context.Background(), "github.com", "MY_TOKEN")

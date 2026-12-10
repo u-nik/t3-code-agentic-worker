@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/u-nik/t3-code-agentic-worker/internal/config"
 	"github.com/u-nik/t3-code-agentic-worker/internal/jira/jiratest"
@@ -235,6 +236,57 @@ func TestADFText(t *testing.T) {
 	}
 	if got := ADFText(json.RawMessage(`null`)); got != "" {
 		t.Errorf("null description = %q", got)
+	}
+}
+
+func TestBlockersFromIssueLinks(t *testing.T) {
+	// The shape of `acli jira workitem view KEY --fields issuelinks --json`.
+	const view = `{"id":"10045","key":"TEAM-45","fields":{"issuelinks":[
+		{"id":"1","type":{"name":"Blocks","inward":"is blocked by","outward":"blocks"},
+		 "inwardIssue":{"key":"TEAM-44","fields":{"summary":"Tokens","status":{"name":"In Arbeit","statusCategory":{"key":"indeterminate"}}}}},
+		{"id":"2","type":{"name":"Blocks","inward":"is blocked by","outward":"blocks"},
+		 "inwardIssue":{"key":"TEAM-40","fields":{"summary":"Done","status":{"name":"Fertig","statusCategory":{"key":"done"}}}}},
+		{"id":"3","type":{"name":"Blocks","inward":"is blocked by","outward":"blocks"},
+		 "outwardIssue":{"key":"TEAM-46","fields":{"summary":"Blocked by me","status":{"name":"Backlog","statusCategory":{"key":"new"}}}}},
+		{"id":"4","type":{"name":"Relates","inward":"relates to","outward":"relates to"},
+		 "inwardIssue":{"key":"TEAM-47","fields":{"summary":"Related","status":{"name":"Backlog","statusCategory":{"key":"new"}}}}},
+		{"id":"5","type":{"name":"Abhängigkeit","inward":"is blocked by","outward":"blocks"},
+		 "inwardIssue":{"key":"OPS-3","fields":{"summary":"Renamed type","status":{"name":"Backlog","statusCategory":{"key":"new"}}}}}]}}`
+	var args []string
+	a := &ACLI{Command: "acli", Timeout: time.Second, Run: func(_ context.Context, _ string, a ...string) ([]byte, error) {
+		args = a
+		return []byte(view), nil
+	}}
+	got, err := a.Blockers(context.Background(), "TEAM-45")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got, []string{"TEAM-44", "OPS-3"}) {
+		t.Errorf("blockers = %v", got)
+	}
+	if strings.Join(args, " ") != "jira workitem view TEAM-45 --fields issuelinks --json" {
+		t.Errorf("args = %v", args)
+	}
+}
+
+func TestTrackerBlockedBy(t *testing.T) {
+	f := fake()
+	f.Issues[0].BlockedBy = []string{"TEAM-3", "TEAM-4"} // TEAM-4 is done
+	tr := open(t, f, Options{})
+	items, _ := tr.Items(context.Background())
+	for _, it := range items {
+		got, err := tr.BlockedBy(context.Background(), it)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := map[string][]string{"TEAM-1": {"TEAM-3"}}[it.Ref]
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("%s: blocked by %v, want %v", it.Ref, got, want)
+		}
+	}
+	f.SetStatus("TEAM-3", "Done")
+	if got, _ := tr.BlockedBy(context.Background(), items[0]); got != nil {
+		t.Errorf("blocker done: blocked by %v", got)
 	}
 }
 

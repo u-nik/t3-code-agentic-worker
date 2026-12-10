@@ -44,6 +44,25 @@ type fakeBoard struct {
 	// rival is a label another worker adds whenever t3aw adds one, as if
 	// both pinned the issue at the same time.
 	rival string
+	// blockedBy maps an issue's node id to the node ids of the issues it is
+	// blocked by; only open ones count.
+	blockedBy  map[string][]string
+	blockerErr error
+}
+
+func (b *fakeBoard) Blockers(_ context.Context, nodeID string) ([]string, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.blockerErr != nil {
+		return nil, b.blockerErr
+	}
+	var open []string
+	for _, id := range b.blockedBy[nodeID] {
+		if is := b.issue(id); is != nil && is.State == "OPEN" {
+			open = append(open, is.Ref())
+		}
+	}
+	return open, nil
 }
 
 func (b *fakeBoard) Items(context.Context, *github.Project) ([]github.Item, error) {
@@ -422,6 +441,84 @@ func TestDryRun(t *testing.T) {
 	res, _ := w.Tick(context.Background())
 	if !reflect.DeepEqual(res.WouldStart, []string{"acme/app#1"}) || len(board.sets) != 0 || len(d.reqs) != 0 {
 		t.Fatalf("dry run changed something: %+v %v", res, board.sets)
+	}
+}
+
+func TestBlockedIssueWaitsForItsBlocker(t *testing.T) {
+	// #44 is in progress; #45 is blocked by #44 and was moved to Ready anyway.
+	board := &fakeBoard{
+		items:     []github.Item{issue("a", 44, "In Progress"), issue("b", 45, "Ready"), issue("c", 46, "Ready"), issue("d", 47, "Ready")},
+		blockedBy: map[string][]string{"I_b": {"I_a"}},
+	}
+	d := &fakeDispatcher{}
+	w := newWorker(t, "concurrency: 1\n", board, nil, d)
+	var logs strings.Builder
+	w.Log = slog.New(slog.NewTextHandler(&logs, nil))
+
+	w.DryRun = true
+	if res, _ := w.Tick(context.Background()); !reflect.DeepEqual(res.WouldStart, []string{"acme/app#46"}) {
+		t.Fatalf("dry run would start %v", res.WouldStart)
+	}
+	w.DryRun = false
+	res, err := w.Tick(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(res.Started, []string{"acme/app#46"}) || len(res.Failed) != 0 {
+		t.Fatalf("started %v failed %v", res.Started, res.Failed)
+	}
+	if !reflect.DeepEqual(board.sets, []string{"c=In Progress"}) {
+		t.Errorf("sets = %v", board.sets)
+	}
+
+	// Still blocked when the next slot frees up: #47 goes first. The wait is
+	// logged once, not on every poll.
+	board.setStatus("c", "In Review")
+	if res, _ := w.Tick(context.Background()); !reflect.DeepEqual(res.Started, []string{"acme/app#47"}) {
+		t.Fatalf("started %v", res.Started)
+	}
+	if n := strings.Count(logs.String(), "issue is blocked"); n != 1 || !strings.Contains(logs.String(), "blocked_by=acme/app#44") {
+		t.Errorf("blocked logged %d times:\n%s", n, logs.String())
+	}
+
+	// #44 is closed: #45 starts once a slot is free.
+	board.update(func(items []github.Item) []github.Item {
+		items[0].Issue.State = "CLOSED"
+		return items
+	})
+	board.setStatus("d", "In Review")
+	if res, _ := w.Tick(context.Background()); !reflect.DeepEqual(res.Started, []string{"acme/app#45"}) {
+		t.Fatalf("started %v", res.Started)
+	}
+	if len(w.waiting) != 0 {
+		t.Errorf("waiting = %v", w.waiting)
+	}
+}
+
+func TestBlockerCheckFailureSkipsIssue(t *testing.T) {
+	board := &fakeBoard{items: []github.Item{issue("a", 1, "Ready")}, blockerErr: errors.New("boom")}
+	w := newWorker(t, "concurrency: 1\n", board, nil, &fakeDispatcher{})
+	res, _ := w.Tick(context.Background())
+	if len(res.Started) != 0 || !reflect.DeepEqual(res.Failed, []string{"acme/app#1"}) || len(board.sets) != 0 || len(board.labelOps) != 0 {
+		t.Fatalf("an issue that cannot be checked must not start: %+v sets %v labels %v", res, board.sets, board.labelOps)
+	}
+	if _, ok := w.backoff["a"]; !ok {
+		t.Error("the check must be retried later")
+	}
+}
+
+func TestJiraBlockedWorkItem(t *testing.T) {
+	blocked := jiraIssue(1, "Ready")
+	blocked.BlockedBy = []string{"TEAM-2"}
+	jf := jiratest.New(blocked, jiraIssue(2, "In Review"), jiraIssue(3, "Ready"))
+	d := &fakeDispatcher{}
+	w := newWorker(t, "concurrency: 2\n", nil, jf, d)
+	if res, _ := w.Tick(context.Background()); !reflect.DeepEqual(res.Started, []string{"TEAM-3"}) {
+		t.Fatalf("started %v", res.Started)
+	}
+	jf.SetStatus("TEAM-2", "Done")
+	if res, _ := w.Tick(context.Background()); !reflect.DeepEqual(res.Started, []string{"TEAM-1"}) {
+		t.Fatalf("started %v", res.Started)
 	}
 }
 

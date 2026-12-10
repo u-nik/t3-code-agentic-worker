@@ -45,7 +45,26 @@ type Issue struct {
 		Priority  *named   `json:"priority"`
 		// Description is Atlassian Document Format (or plain text).
 		Description json.RawMessage `json:"description"`
+		IssueLinks  []issueLink     `json:"issuelinks"`
 	} `json:"fields"`
+}
+
+// issueLink links the work item that has it to another one. With
+// inwardIssue set, it reads "<this> <type.inward> <inwardIssue>", e.g.
+// "TEAM-2 is blocked by TEAM-1"; outwardIssue is the other direction.
+type issueLink struct {
+	Type struct {
+		Name   string `json:"name"`
+		Inward string `json:"inward"`
+	} `json:"type"`
+	InwardIssue *Issue `json:"inwardIssue"`
+}
+
+// blockedBy reports whether the link says that the work item is blocked by
+// the inward one (Jira's link type "Blocks").
+func (l issueLink) blockedBy() bool {
+	return l.InwardIssue != nil &&
+		(strings.EqualFold(l.Type.Name, "Blocks") || strings.EqualFold(l.Type.Inward, "is blocked by"))
 }
 
 type user struct {
@@ -187,6 +206,27 @@ func (a *ACLI) Labels(ctx context.Context, key string) ([]string, error) {
 		return []string{}, nil
 	}
 	return is.Fields.Labels, nil
+}
+
+// Blockers returns the keys of the work items a work item "is blocked by"
+// that are not done. A search cannot return links (acli refuses the field),
+// so this views the work item.
+func (a *ACLI) Blockers(ctx context.Context, key string) ([]string, error) {
+	out, err := a.acli(ctx, "jira", "workitem", "view", key, "--fields", "issuelinks", "--json")
+	if err != nil {
+		return nil, err
+	}
+	var is Issue
+	if err := json.Unmarshal(jsonPart(out), &is); err != nil || is.Key == "" {
+		return nil, fmt.Errorf("acli jira workitem view: unexpected output: %s", truncate(string(out), 300))
+	}
+	var keys []string
+	for _, l := range is.Fields.IssueLinks {
+		if l.blockedBy() && !l.InwardIssue.Done() {
+			keys = append(keys, l.InwardIssue.Key)
+		}
+	}
+	return keys, nil
 }
 
 // EditLabel adds (flag "--labels") or removes (flag "--remove-labels") a

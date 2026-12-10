@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -58,8 +59,9 @@ type Worker struct {
 	// observers check the sessions of dispatchers a reload replaced, by
 	// dispatcher name, so that sessions they started keep their slots.
 	observers map[string]dispatch.SessionTracker
-	backoff   map[string]retry // item id -> retry state after failed starts
-	turn      int              // index of the source whose turn it is to start next
+	backoff   map[string]retry  // item id -> retry state after failed starts
+	turn      int               // index of the source whose turn it is to start next
+	waiting   map[string]string // item id -> the blockers last logged for it
 }
 
 // retry tracks failed start attempts of one item.
@@ -263,6 +265,12 @@ func (w *Worker) Tick(ctx context.Context) (TickResult, error) {
 		res.Ready += len(ready)
 		queues = append(queues, &queue{src: src, index: i, items: ready, free: w.sourceFree(src)})
 	}
+	// Forget the blockers of items that no longer wait in ready.
+	maps.DeleteFunc(w.waiting, func(id, _ string) bool {
+		return !slices.ContainsFunc(queues, func(q *queue) bool {
+			return slices.ContainsFunc(q.items, func(it tracker.Item) bool { return it.ID == id })
+		})
+	})
 
 	res.Running = w.Running()
 	free := w.Config.Concurrency - res.Running
@@ -317,14 +325,24 @@ func (w *Worker) fill(ctx context.Context, queues []*queue, free int, res *TickR
 	return nil
 }
 
-// startNext starts the first item of the queue that does not fail. It
-// reports whether it started (or, in a dry run, would start) one.
+// startNext starts the first item of the queue that is not blocked and does
+// not fail. It reports whether it started (or, in a dry run, would start) one.
 func (w *Worker) startNext(ctx context.Context, q *queue, res *TickResult) (bool, error) {
 	for len(q.items) > 0 {
 		it := q.items[0]
 		q.items = q.items[1:]
 		if err := ctx.Err(); err != nil {
 			return false, err
+		}
+		blocked, err := w.blocked(ctx, q.src, it)
+		if err != nil {
+			res.Failed = append(res.Failed, it.Ref)
+			wait := w.recordFailure(it.ID)
+			w.Log.Error("could not check whether the issue is blocked", "issue", it.Ref, "err", err, "retry_in", wait.String())
+			continue
+		}
+		if blocked {
+			continue
 		}
 		if w.DryRun {
 			res.WouldStart = append(res.WouldStart, it.Ref)
@@ -350,6 +368,28 @@ func (w *Worker) startNext(ctx context.Context, q *queue, res *TickResult) (bool
 		return true, nil
 	}
 	return false, nil
+}
+
+// blocked reports whether work items that are not done yet block it. It logs
+// an item's blockers when they change, not on every poll.
+func (w *Worker) blocked(ctx context.Context, src *Source, it tracker.Item) (bool, error) {
+	refs, err := src.Tracker.BlockedBy(ctx, it)
+	if err != nil {
+		return false, err
+	}
+	if len(refs) == 0 {
+		delete(w.waiting, it.ID)
+		return false, nil
+	}
+	list := strings.Join(refs, ", ")
+	if w.waiting[it.ID] != list {
+		if w.waiting == nil {
+			w.waiting = map[string]string{}
+		}
+		w.waiting[it.ID] = list
+		w.Log.Info("issue is blocked; it waits until its blockers are done", "tracker", src.Name(), "issue", it.Ref, "blocked_by", list)
+	}
+	return true, nil
 }
 
 // Running returns the number of claimed items of the watched trackers.
