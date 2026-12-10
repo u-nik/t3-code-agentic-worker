@@ -105,6 +105,7 @@ func newValidateCmd(g *globals) *cobra.Command {
 				}
 			}
 			fmt.Fprintf(out, "\nconcurrency: %d (shared by %s), poll interval %s\n", e.cfg.Concurrency, sourceNames(w.Sources), e.cfg.PollInterval.String())
+			fmt.Fprintf(out, "worker id:   %s (pins work items with the label %s%s)\n", w.ID, worker.PinPrefix, w.ID)
 			fmt.Fprintln(out, "OK")
 			return nil
 		},
@@ -187,6 +188,7 @@ func newStatusCmd(g *globals) *cobra.Command {
 				return err
 			}
 			var ready [][]tracker.Item
+			var pinned []string             // ready items waiting for another worker
 			statusOf := map[string]string{} // item id -> status
 			for _, src := range w.Sources {
 				items, err := src.Tracker.Items(cmd.Context())
@@ -210,6 +212,12 @@ func newStatusCmd(g *globals) *cobra.Command {
 				}
 				fmt.Fprintln(out)
 				ready = append(ready, w.Candidates(src, items))
+				readyName := src.Tracker.Statuses().Names[config.RoleReady]
+				for _, it := range items {
+					if other := w.PinnedTo(it); other != "" && it.Open() && it.Status == readyName {
+						pinned = append(pinned, fmt.Sprintf("  %s  %s  (waits for worker %s)", it.Ref, it.Title, other))
+					}
+				}
 			}
 			fmt.Fprintf(out, "Sessions started by t3aw: %d of %d\n", w.Running(), e.cfg.Concurrency)
 			tw := tabwriter.NewWriter(out, 0, 2, 2, ' ', 0)
@@ -232,7 +240,10 @@ func newStatusCmd(g *globals) *cobra.Command {
 				}
 				fmt.Fprintf(out, "  %s  %s\n", it.Ref, it.Title)
 			}
-			fmt.Fprintf(out, "\nState file: %s\n", w.State.Path())
+			if len(pinned) > 0 {
+				fmt.Fprintf(out, "\nPinned to other workers: %d\n%s\n", len(pinned), strings.Join(pinned, "\n"))
+			}
+			fmt.Fprintf(out, "\nWorker id: %s\nState file: %s\n", w.ID, w.State.Path())
 			return nil
 		},
 	}

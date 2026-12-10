@@ -29,6 +29,14 @@ type Tracker interface {
 	Body(ctx context.Context, it Item) (string, error)
 	// SetStatus moves an item to the status of a configured role.
 	SetStatus(ctx context.Context, it Item, role string) error
+	// Labels loads the current labels of an item directly, not from a search
+	// index, so that a label added a moment ago is in it.
+	Labels(ctx context.Context, it Item) ([]string, error)
+	// AddLabel adds a label to an item, creating the label if the tool
+	// needs that.
+	AddLabel(ctx context.Context, it Item, name string) error
+	// RemoveLabel removes a label from an item. A missing label is no error.
+	RemoveLabel(ctx context.Context, it Item, name string) error
 
 	// ProjectData is the template data of the project ({{.project.…}}).
 	ProjectData() map[string]any

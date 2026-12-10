@@ -112,6 +112,9 @@ type env struct {
 // jiraRun replaces the acli runner in tests.
 var jiraRun jira.RunFunc
 
+// claimDelay is the worker's ClaimDelay; tests set it to 0.
+var claimDelay = worker.DefaultClaimDelay
+
 // selectTrackers returns the settings of the trackers to use: those named
 // with --tracker, otherwise every enabled one.
 func (g *globals) selectTrackers(cfg *config.Config) ([]config.TrackerSettings, error) {
@@ -270,13 +273,21 @@ func (g *globals) newWorker(e *env, withDispatcher, dryRun bool) (*worker.Worker
 	if err != nil {
 		return nil, err
 	}
+	id := e.cfg.WorkerID
+	if id == "" {
+		if id, err = config.DefaultWorkerID(); err != nil {
+			return nil, err
+		}
+	}
 	w := &worker.Worker{
-		Config:  e.cfg,
-		Sources: e.sources,
-		State:   store,
-		Log:     e.log,
-		Info:    g.workerInfo(),
-		DryRun:  dryRun,
+		Config:     e.cfg,
+		Sources:    e.sources,
+		State:      store,
+		Log:        e.log,
+		Info:       g.workerInfo(),
+		DryRun:     dryRun,
+		ID:         id,
+		ClaimDelay: claimDelay,
 	}
 	if err := w.Init(); err != nil {
 		return nil, err

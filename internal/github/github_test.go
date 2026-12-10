@@ -162,3 +162,45 @@ func TestResolveTokenFromEnv(t *testing.T) {
 		t.Fatalf("got %q %v", tok, err)
 	}
 }
+
+func TestAddLabelCreatesMissingLabel(t *testing.T) {
+	var calls []string
+	created := false
+	c := server(t, func(q gql) string {
+		switch {
+		case strings.Contains(q.Query, "repository(owner"):
+			calls = append(calls, "label")
+			if q.Variables["owner"] != "acme" || q.Variables["name"] != "app" || q.Variables["label"] != "t3aw:w1" {
+				t.Errorf("vars = %v", q.Variables)
+			}
+			if created {
+				return `{"data":{"repository":{"id":"R","label":{"id":"L"}}}}`
+			}
+			return `{"data":{"repository":{"id":"R","label":null}}}`
+		case strings.Contains(q.Query, "createLabel"):
+			calls = append(calls, "create")
+			created = true
+			return `{"data":{"createLabel":{"label":{"id":"L"}}}}`
+		case strings.Contains(q.Query, "addLabelsToLabelable"):
+			calls = append(calls, "add:"+q.Variables["id"].(string)+":"+q.Variables["labels"].([]any)[0].(string))
+			return `{"data":{"addLabelsToLabelable":{"clientMutationId":null}}}`
+		case strings.Contains(q.Query, "removeLabelsFromLabelable"):
+			calls = append(calls, "remove:"+q.Variables["labels"].([]any)[0].(string))
+			return `{"data":{"removeLabelsFromLabelable":{"clientMutationId":null}}}`
+		}
+		t.Errorf("unexpected query %s", q.Query)
+		return `{}`
+	})
+	is := &Issue{NodeID: "I1", Repository: "acme/app", RepoOwner: "acme", RepoName: "app"}
+	ctx := context.Background()
+	if err := c.AddLabel(ctx, is, "t3aw:w1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.RemoveLabel(ctx, is, "t3aw:w1"); err != nil {
+		t.Fatal(err)
+	}
+	want := "label create add:I1:L label remove:L"
+	if got := strings.Join(calls, " "); got != want {
+		t.Errorf("calls = %s, want %s", got, want)
+	}
+}

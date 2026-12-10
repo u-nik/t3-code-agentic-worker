@@ -41,6 +41,11 @@ type Worker struct {
 	Info    prompt.Worker
 	DryRun  bool
 	Now     func() time.Time
+	// ID names this worker in the label that pins a work item to it.
+	ID string
+	// ClaimDelay is the wait between pinning a new work item and checking
+	// that no other worker pinned it too (see pin).
+	ClaimDelay time.Duration
 
 	backoff map[string]retry // item id -> retry state after failed starts
 	turn    int              // index of the source whose turn it is to start next
@@ -54,6 +59,15 @@ type retry struct {
 
 // maxBackoff caps the wait before retrying an item whose start failed.
 const maxBackoff = 30 * time.Minute
+
+// PinPrefix starts the label that pins a work item to the worker that
+// started it: t3aw:<worker id>. Other workers leave a pinned item alone, so
+// that it comes back to the worker, and the T3 environment, that has its
+// thread.
+const PinPrefix = "t3aw:"
+
+// DefaultClaimDelay is the ClaimDelay of t3aw run.
+const DefaultClaimDelay = 10 * time.Second
 
 // TickResult summarizes one poll cycle.
 type TickResult struct {
@@ -72,6 +86,9 @@ func (w *Worker) Init() error {
 	}
 	if len(w.Sources) == 0 {
 		return errors.New("no tracker to watch")
+	}
+	if w.ID == "" {
+		return errors.New("no worker id")
 	}
 	for _, src := range w.Sources {
 		if err := w.checkTemplates(src); err != nil {
@@ -251,6 +268,11 @@ func (w *Worker) startNext(ctx context.Context, q *queue, res *TickResult) (bool
 			return true, nil
 		}
 		if err := w.start(ctx, q.src, it); err != nil {
+			var pinned *pinnedError
+			if errors.As(err, &pinned) {
+				w.Log.Info("another worker took the issue", "issue", it.Ref, "worker", pinned.worker)
+				continue
+			}
 			res.Failed = append(res.Failed, it.Ref)
 			if dispatch.IsConfigError(err) {
 				return false, fmt.Errorf("could not start a session for %s, stopping: %w", it.Ref, err)
@@ -307,7 +329,7 @@ func (w *Worker) Candidates(src *Source, items []tracker.Item) []tracker.Item {
 		if !it.Open() || it.Status != readyName {
 			continue
 		}
-		if w.State.Has(it.ID) {
+		if w.State.Has(it.ID) || w.PinnedTo(it) != "" {
 			continue
 		}
 		if r, ok := w.backoff[it.ID]; ok && w.now().Before(r.until) {
@@ -499,11 +521,22 @@ func (w *Worker) start(ctx context.Context, src *Source, it tracker.Item) error 
 	if prev, ok := w.State.Previous(it.ID); ok && prev.Trackable && prev.Dispatcher == src.Dispatcher.Name() {
 		req.Previous = prev.SessionID
 	}
-	// Finish claim + dispatch + revert even if shutdown starts meanwhile.
+	// Finish pin + claim + dispatch + revert even if shutdown starts meanwhile.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Minute)
 	defer cancel()
 
+	added, err := w.pin(ctx, src, it)
+	if err != nil {
+		return err
+	}
+	// A new item that does not start is free for other workers again.
+	unpin := func() {
+		if added {
+			w.unpin(ctx, src, it)
+		}
+	}
 	if err := src.Tracker.SetStatus(ctx, it, config.RoleInProgress); err != nil {
+		unpin()
 		return fmt.Errorf("claiming issue: %w", err)
 	}
 	claimed := it
@@ -518,11 +551,13 @@ func (w *Worker) start(ctx context.Context, src *Source, it tracker.Item) error 
 	}
 	if err := w.State.Put(claim); err != nil {
 		w.revert(ctx, src, claimed)
+		unpin()
 		return fmt.Errorf("saving state: %w", err)
 	}
 	sess, err := src.Dispatcher.Dispatch(ctx, req)
 	if err != nil {
 		w.revert(ctx, src, claimed)
+		unpin()
 		if delErr := w.State.Delete(it.ID); delErr != nil {
 			err = errors.Join(err, delErr)
 		}
@@ -543,6 +578,85 @@ func (w *Worker) start(ctx context.Context, src *Source, it tracker.Item) error 
 	}
 	w.Log.Info(msg, attrs...)
 	return nil
+}
+
+// pinnedError means that the item is pinned to another worker.
+type pinnedError struct{ worker string }
+
+func (e *pinnedError) Error() string { return "pinned to worker " + e.worker }
+
+// pins returns the worker ids in the pin labels among labels.
+func pins(labels []string) []string {
+	var ids []string
+	for _, l := range labels {
+		if id, ok := strings.CutPrefix(strings.ToLower(l), PinPrefix); ok && id != "" {
+			ids = append(ids, id)
+		}
+	}
+	return ids
+}
+
+// PinnedTo returns the worker an item is pinned to if that is not this
+// worker, or "".
+func (w *Worker) PinnedTo(it tracker.Item) string {
+	ids := pins(it.Labels)
+	if len(ids) == 0 || slices.Contains(ids, w.ID) {
+		return ""
+	}
+	return slices.Min(ids)
+}
+
+// pin pins an item to this worker before it starts. An item without a pin
+// gets this worker's label; after ClaimDelay the labels are read again, and
+// if another worker pinned the item meanwhile, the smaller worker id wins and
+// the other one removes its label. added reports whether this call added the
+// label. An item pinned to another worker fails with a *pinnedError.
+//
+// ponytail: labels have no compare-and-swap. This is safe as long as no
+// worker takes longer than ClaimDelay from loading the labels to adding its
+// own (Fischer's mutual exclusion); a tracker call that hangs longer can
+// still let two workers start the same item.
+func (w *Worker) pin(ctx context.Context, src *Source, it tracker.Item) (added bool, err error) {
+	own := PinPrefix + w.ID
+	labels, err := src.Tracker.Labels(ctx, it)
+	if err != nil {
+		return false, fmt.Errorf("loading labels: %w", err)
+	}
+	if !slices.Contains(pins(labels), w.ID) {
+		if ids := pins(labels); len(ids) > 0 {
+			return false, &pinnedError{slices.Min(ids)}
+		}
+		if err := src.Tracker.AddLabel(ctx, it, own); err != nil {
+			return false, fmt.Errorf("adding label %s: %w", own, err)
+		}
+		select {
+		case <-ctx.Done():
+		case <-time.After(w.ClaimDelay):
+		}
+		if labels, err = src.Tracker.Labels(ctx, it); err != nil {
+			w.unpin(ctx, src, it)
+			return false, fmt.Errorf("loading labels: %w", err)
+		}
+		if !slices.Contains(pins(labels), w.ID) {
+			return false, fmt.Errorf("label %s was not added", own)
+		}
+		added = true
+	}
+	if first := slices.Min(pins(labels)); first != w.ID {
+		w.unpin(ctx, src, it)
+		return false, &pinnedError{first}
+	}
+	return added, nil
+}
+
+func (w *Worker) unpin(ctx context.Context, src *Source, it tracker.Item) {
+	// The claim's context may have run out by now; the label must still go.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
+	defer cancel()
+	label := PinPrefix + w.ID
+	if err := src.Tracker.RemoveLabel(ctx, it, label); err != nil {
+		w.Log.Error("could not remove the pin label; remove it on the board", "issue", it.Ref, "label", label, "err", err)
+	}
 }
 
 func (w *Worker) revert(ctx context.Context, src *Source, it tracker.Item) {

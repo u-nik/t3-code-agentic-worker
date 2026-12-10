@@ -32,6 +32,9 @@ type Board interface {
 	Items(ctx context.Context, p *Project) ([]Item, error)
 	IssueBody(ctx context.Context, issueNodeID string) (string, error)
 	SetStatus(ctx context.Context, p *Project, itemID, optionID string) error
+	IssueLabels(ctx context.Context, issueNodeID string) ([]string, error)
+	AddLabel(ctx context.Context, is *Issue, name string) error
+	RemoveLabel(ctx context.Context, is *Issue, name string) error
 }
 
 // Tracker is the GitHub Projects (v2) plugin. It implements tracker.Tracker.
@@ -179,6 +182,33 @@ func (t *Tracker) SetStatus(ctx context.Context, it tracker.Item, role string) e
 		return errors.New("no status configured for role " + role)
 	}
 	return t.board.SetStatus(ctx, t.project, it.ID, id)
+}
+
+// Labels implements tracker.Tracker.
+func (t *Tracker) Labels(ctx context.Context, it tracker.Item) ([]string, error) {
+	is, err := issueOf(it)
+	if err != nil {
+		return nil, err
+	}
+	return t.board.IssueLabels(ctx, is.NodeID)
+}
+
+// AddLabel implements tracker.Tracker.
+func (t *Tracker) AddLabel(ctx context.Context, it tracker.Item, name string) error {
+	is, err := issueOf(it)
+	if err != nil {
+		return err
+	}
+	return t.board.AddLabel(ctx, is, name)
+}
+
+// RemoveLabel implements tracker.Tracker.
+func (t *Tracker) RemoveLabel(ctx context.Context, it tracker.Item, name string) error {
+	is, err := issueOf(it)
+	if err != nil {
+		return err
+	}
+	return t.board.RemoveLabel(ctx, is, name)
 }
 
 // issueFields lists the keys of .issue, in documentation order.

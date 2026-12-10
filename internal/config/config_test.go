@@ -131,6 +131,7 @@ func TestValidate(t *testing.T) {
 		"jira.dispatcher.cli: provider":       minimal + "jira: {project: TEAM, dispatcher: {type: cli, cli: {model: x}}}\n",
 		"field nope not found":                minimal + "jira: {project: TEAM, dispatcher: {nope: 1}}\n",
 		"statuses: required":                  "jira: {project: TEAM}\n",
+		"worker_id: \"My Mac\"":               minimal + "worker_id: My Mac\n",
 	}
 	for want, content := range cases {
 		dir := t.TempDir()
@@ -248,5 +249,25 @@ dispatcher:
 	}
 	if _, ok := cfg.Dispatcher.CLI.Options["fast"]; ok || gh.Dispatcher.CLI.Branch != "" || gh.Dispatcher.Webhook.URLEnv != "T3AW_WEBHOOK_URL" {
 		t.Errorf("an override must not leak into the shared settings: %+v", gh.Dispatcher)
+	}
+}
+
+func TestHostWorkerID(t *testing.T) {
+	cases := map[string]string{
+		"Niklass-MacBook-Pro.local": "niklass-macbook-pro",
+		"build box":                 "build-box",
+		"ci_runner-01":              "ci_runner-01",
+		"-äbc-":                     "bc",
+		".local":                    "",
+		strings.Repeat("a", 45):     strings.Repeat("a", 40),
+	}
+	for host, want := range cases {
+		got := HostWorkerID(host)
+		if got != want {
+			t.Errorf("%q: got %q, want %q", host, got, want)
+		}
+		if got != "" && !workerID.MatchString(got) {
+			t.Errorf("%q: %q is no valid worker_id", host, got)
+		}
 	}
 }

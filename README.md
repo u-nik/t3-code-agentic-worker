@@ -87,6 +87,8 @@ gh auth refresh -h github.com -s project
 
 The agent changes statuses with `gh project item-edit`, so the `gh` used inside T3 Code needs the same scope.
 
+`t3aw` also adds a label to every issue it starts (see [Several workers](#several-workers)), so the token needs write access to the issues of the repositories on the board. The `repo` scope that `gh auth login` grants covers it.
+
 ### Jira (Atlassian CLI)
 
 For Jira, `t3aw` and the agent use the [Atlassian CLI](https://developer.atlassian.com/cloud/acli/) `acli` (Jira Cloud). Install it and log in once:
@@ -131,6 +133,7 @@ filters:
 concurrency: 2             # sessions running at the same time, shared by all trackers
 poll_interval: 60s
 stale_after: 0             # e.g. 6h: free the slot of a session running longer
+# worker_id: mac-studio    # this machine's name in the pin label t3aw:<id> (default: from the host name); set it in the local file
 
 dispatcher:
   type: webhook            # webhook | cli
@@ -218,7 +221,7 @@ concurrency: 3                    # shared by GitHub and Jira
    - (cli dispatcher) its T3 thread has ended. If the agent ended without changing the status, the item is moved to `failed` (if configured),
    - has been running longer than `stale_after` (the item stays in `in_progress` for you to look at).
 3. Open items in `ready` that pass the filters fill the free slots from the top of the board. All trackers share the `concurrency` slots and take turns, also from one poll to the next, so a long queue in one tracker does not starve the other. A tracker with its own `concurrency` stops at that limit.
-4. For each item, `t3aw` sets `in_progress` **first** and then starts the session. If starting fails, the status goes back to `ready`, and that item is retried after two poll intervals, then with a doubling wait of at most 30 minutes. If the tracker also rejects the move back to `ready`, `t3aw` logs `could not revert status to ready` and the item stays in `in_progress` without a slot; move it back to `ready` yourself to have it picked up again. A configuration problem that would hit every item (no model for the T3 project, unknown T3 project, `t3` not found, wrong webhook URL or secret, task disabled) stops `t3aw run` with a hint instead.
+4. For each item, `t3aw` pins it to itself (see [Several workers](#several-workers)), sets `in_progress` and then starts the session. If starting fails, the status goes back to `ready`, and that item is retried after two poll intervals, then with a doubling wait of at most 30 minutes. If the tracker also rejects the move back to `ready`, `t3aw` logs `could not revert status to ready` and the item stays in `in_progress` without a slot; move it back to `ready` yourself to have it picked up again. A configuration problem that would hit every item (no model for the T3 project, unknown T3 project, `t3` not found, wrong webhook URL or secret, task disabled) stops `t3aw run` with a hint instead.
 
 Items someone moved to `in_progress` by hand do not take up a slot. With `--tracker`, only the sessions of the selected trackers count.
 
@@ -231,6 +234,20 @@ An issue can come back to `ready` after its session: you answered the agent's qu
 `t3aw` remembers the last thread of every open issue in its state file. It forgets the thread when the issue is closed or leaves the project (Jira: also when it moves to a status that is not configured, for example back to the backlog). If the thread was deleted or archived, a new thread starts. If that new thread's `branch` already exists (for example, from a session `t3aw` no longer knows about), `t3aw` continues the thread that has the same title and works on that branch. Without one, the new thread gets a branch name from T3 Code.
 
 The webhook dispatcher always starts a new session; its prompt asks the agent to continue on an existing branch or pull request.
+
+### Several workers
+
+Several `t3aw` instances, each on its own machine with its own T3 Code environment, can watch the same board. A thread lives in one environment only, so an issue that comes back to `ready` has to go back to the worker that started it. That is what the **pin** does:
+
+- Every worker has an id: `worker_id`, or one made from the machine's host name (`t3aw validate` and `t3aw status` show it). Set `worker_id` in `agentic-worker.local.yaml`; every worker on a board needs a different one.
+  The default takes the host name up to the first dot, in lower case. Characters other than `a`-`z`, `0`-`9`, `_` and `-` become `-`, and the id is cut to 40 characters. So `mac.home` and `mac.office` both get the id `mac`. Such workers take each other's issues for their own, so give them different ids.
+- Before `t3aw` starts an issue, it adds the label `t3aw:<worker id>`. The label stays on the issue.
+- An issue in `ready` with another worker's label is left alone. It waits for that worker, also while that worker has no free slot. `t3aw status` lists these issues under "Pinned to other workers".
+- To hand an issue to another worker, for example because a machine is gone for good, remove the label. The next free worker starts a new session for it. If the original worker is still running, replace its label with `t3aw:<new worker id>` instead: once its session has ended, the original worker would take the issue again.
+
+Two workers can see a new issue in the same poll. To keep both from starting it, a worker that adds its label waits 10 seconds and reads the labels again. If another worker's label is there too, the worker with the smaller id (in alphabetical order) takes the issue. The other one removes its label and leaves the issue alone. If an issue does not start (for example, the T3 thread cannot be created), the worker removes the label it just added, so that the issue is free again.
+
+The wait is not a lock. If a tracker call takes longer than 10 seconds between reading the labels and adding the label, two workers can still start the same issue.
 
 ## Dispatchers
 
@@ -348,7 +365,7 @@ Anyone who can open issues can write the issue text. Keep a rule in the prompt t
 | --- | --- |
 | `t3aw run` | watch the trackers and start sessions (`--once`, `--dry-run`) |
 | `t3aw validate` | check config, tracker access, status names, prompt and dispatcher |
-| `t3aw status` | work items per status, sessions started by t3aw, ready queue |
+| `t3aw status` | work items per status, sessions started by t3aw, ready queue, issues pinned to other workers |
 | `t3aw prompt` | render the prompt (`--issue N\|KEY-N [--repo owner/name] [--resume]` or `--t3-task`) |
 | `t3aw init` | write an example `agentic-worker.yaml` (`--tracker github\|jira`, repeatable) |
 | `t3aw version` | print the version |

@@ -319,3 +319,110 @@ func (c *Client) SetStatus(ctx context.Context, p *Project, itemID, optionID str
 	vars := map[string]any{"project": p.ID, "item": itemID, "field": p.StatusField.ID, "option": optionID}
 	return c.Do(ctx, setStatusMutation, vars, nil)
 }
+
+const issueLabelsQuery = `query($id: ID!) { node(id: $id) { ... on Issue { labels(first: 100) { nodes { name } } } } }`
+
+// IssueLabels loads the labels of an issue.
+func (c *Client) IssueLabels(ctx context.Context, issueNodeID string) ([]string, error) {
+	var data struct {
+		Node *struct {
+			Labels struct {
+				Nodes []struct {
+					Name string `json:"name"`
+				} `json:"nodes"`
+			} `json:"labels"`
+		} `json:"node"`
+	}
+	if err := c.Do(ctx, issueLabelsQuery, map[string]any{"id": issueNodeID}, &data); err != nil {
+		return nil, err
+	}
+	if data.Node == nil {
+		return nil, fmt.Errorf("issue %s not found", issueNodeID)
+	}
+	labels := []string{}
+	for _, l := range data.Node.Labels.Nodes {
+		labels = append(labels, l.Name)
+	}
+	return labels, nil
+}
+
+const labelQuery = `
+query($owner: String!, $name: String!, $label: String!) {
+  repository(owner: $owner, name: $name) { id label(name: $label) { id } }
+}`
+
+// labelID returns the id of a repository's label ("" if it does not exist)
+// and the id of the repository.
+func (c *Client) labelID(ctx context.Context, is *Issue, name string) (label, repo string, err error) {
+	var data struct {
+		Repository *struct {
+			ID    string `json:"id"`
+			Label *struct {
+				ID string `json:"id"`
+			} `json:"label"`
+		} `json:"repository"`
+	}
+	vars := map[string]any{"owner": is.RepoOwner, "name": is.RepoName, "label": name}
+	if err := c.Do(ctx, labelQuery, vars, &data); err != nil {
+		return "", "", err
+	}
+	if data.Repository == nil {
+		return "", "", fmt.Errorf("repository %s not found", is.Repository)
+	}
+	if data.Repository.Label != nil {
+		label = data.Repository.Label.ID
+	}
+	return label, data.Repository.ID, nil
+}
+
+const createLabelMutation = `
+mutation($repo: ID!, $name: String!, $color: String!, $description: String!) {
+  createLabel(input: {repositoryId: $repo, name: $name, color: $color, description: $description}) { label { id } }
+}`
+
+const addLabelsMutation = `
+mutation($id: ID!, $labels: [ID!]!) {
+  addLabelsToLabelable(input: {labelableId: $id, labelIds: $labels}) { clientMutationId }
+}`
+
+const removeLabelsMutation = `
+mutation($id: ID!, $labels: [ID!]!) {
+  removeLabelsFromLabelable(input: {labelableId: $id, labelIds: $labels}) { clientMutationId }
+}`
+
+// AddLabel adds a label to an issue and creates it in the issue's
+// repository if it does not exist yet.
+func (c *Client) AddLabel(ctx context.Context, is *Issue, name string) error {
+	id, repo, err := c.labelID(ctx, is, name)
+	if err != nil {
+		return err
+	}
+	if id == "" {
+		var data struct {
+			CreateLabel struct {
+				Label struct {
+					ID string `json:"id"`
+				} `json:"label"`
+			} `json:"createLabel"`
+		}
+		vars := map[string]any{"repo": repo, "name": name, "color": "ededed", "description": "Work item pinned to a t3aw worker"}
+		if err := c.Do(ctx, createLabelMutation, vars, &data); err != nil {
+			// Another worker may have created it meanwhile.
+			if id, _, _ = c.labelID(ctx, is, name); id == "" {
+				return fmt.Errorf("creating label %q in %s: %w", name, is.Repository, err)
+			}
+		} else {
+			id = data.CreateLabel.Label.ID
+		}
+	}
+	return c.Do(ctx, addLabelsMutation, map[string]any{"id": is.NodeID, "labels": []string{id}}, nil)
+}
+
+// RemoveLabel removes a label from an issue.
+func (c *Client) RemoveLabel(ctx context.Context, is *Issue, name string) error {
+	id, _, err := c.labelID(ctx, is, name)
+	if err != nil || id == "" {
+		return err
+	}
+	return c.Do(ctx, removeLabelsMutation, map[string]any{"id": is.NodeID, "labels": []string{id}}, nil)
+}
