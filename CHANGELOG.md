@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.6.0](https://github.com/u-nik/t3-code-agentic-worker/compare/v0.5.0...v0.6.0) (2026-12-10)
+
+
+### Features
+
+* reload the configuration while running ([#15](https://github.com/u-nik/t3-code-agentic-worker/issues/15)) ([2e7a4cc](https://github.com/u-nik/t3-code-agentic-worker/commit/2e7a4ccf814eb56eff16a6e7f2244b9e7eb006b2))
+* wait for blocking work items before starting ([6b9bda6](https://github.com/u-nik/t3-code-agentic-worker/commit/6b9bda604a7c83d56c3148d32d7af30536b1e687))
+
 ## [0.5.0](https://github.com/u-nik/t3-code-agentic-worker/compare/v0.4.1...v0.5.0) (2026-12-10)
 
 
