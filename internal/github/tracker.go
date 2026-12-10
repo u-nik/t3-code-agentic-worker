@@ -35,6 +35,7 @@ type Board interface {
 	IssueLabels(ctx context.Context, issueNodeID string) ([]string, error)
 	AddLabel(ctx context.Context, is *Issue, name string) error
 	RemoveLabel(ctx context.Context, is *Issue, name string) error
+	Blockers(ctx context.Context, issueNodeID string) ([]string, error)
 }
 
 // Tracker is the GitHub Projects (v2) plugin. It implements tracker.Tracker.
@@ -209,6 +210,16 @@ func (t *Tracker) RemoveLabel(ctx context.Context, it tracker.Item, name string)
 		return err
 	}
 	return t.board.RemoveLabel(ctx, is, name)
+}
+
+// BlockedBy implements tracker.Tracker: the open issues the issue is
+// "blocked by" (issue dependencies).
+func (t *Tracker) BlockedBy(ctx context.Context, it tracker.Item) ([]string, error) {
+	is, err := issueOf(it)
+	if err != nil {
+		return nil, err
+	}
+	return t.board.Blockers(ctx, is.NodeID)
 }
 
 // issueFields lists the keys of .issue, in documentation order.

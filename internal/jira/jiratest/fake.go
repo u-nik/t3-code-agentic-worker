@@ -26,6 +26,9 @@ type Issue struct {
 	Reporter string
 	// Description is any JSON value: an ADF document or a string.
 	Description any
+	// BlockedBy lists the keys of the work items this one "is blocked by".
+	// The blockers see the link from their side ("blocks").
+	BlockedBy []string
 }
 
 // Fake is an in-memory Jira behind a fake acli.
@@ -269,18 +272,41 @@ func (f *Fake) canonical(status string) string {
 	return ""
 }
 
-func (f *Fake) issueJSON(is *Issue, withDescription bool) map[string]any {
+func (f *Fake) statusJSON(is *Issue) map[string]any {
 	category := "indeterminate"
 	if slices.ContainsFunc(f.Done, func(s string) bool { return strings.EqualFold(s, is.Status) }) {
 		category = "done"
 	}
+	return map[string]any{"name": strings.ToUpper(is.Status), "statusCategory": map[string]any{"key": category}}
+}
+
+// linksJSON returns the "Blocks" links of a work item the way Jira shows
+// them on it: "is blocked by" with inwardIssue, "blocks" with outwardIssue.
+func (f *Fake) linksJSON(is *Issue) []any {
+	blocks := map[string]any{"name": "Blocks", "inward": "is blocked by", "outward": "blocks"}
+	linked := func(o *Issue) map[string]any {
+		return map[string]any{"id": o.ID, "key": o.Key, "fields": map[string]any{"summary": o.Summary, "status": f.statusJSON(o)}}
+	}
+	links := []any{}
+	for _, o := range f.Issues {
+		if slices.Contains(is.BlockedBy, o.Key) {
+			links = append(links, map[string]any{"type": blocks, "inwardIssue": linked(o)})
+		}
+		if slices.Contains(o.BlockedBy, is.Key) {
+			links = append(links, map[string]any{"type": blocks, "outwardIssue": linked(o)})
+		}
+	}
+	return links
+}
+
+func (f *Fake) issueJSON(is *Issue, withDescription bool) map[string]any {
 	labels := is.Labels
 	if labels == nil {
 		labels = []string{}
 	}
 	fields := map[string]any{
 		"summary":   is.Summary,
-		"status":    map[string]any{"name": strings.ToUpper(is.Status), "statusCategory": map[string]any{"key": category}},
+		"status":    f.statusJSON(is),
 		"labels":    labels,
 		"issuetype": map[string]any{"name": "Story"},
 		"priority":  map[string]any{"name": "Medium"},
@@ -293,6 +319,8 @@ func (f *Fake) issueJSON(is *Issue, withDescription bool) map[string]any {
 	}
 	if withDescription {
 		fields["description"] = is.Description
+		// acli refuses issuelinks in searches; only views have them.
+		fields["issuelinks"] = f.linksJSON(is)
 	}
 	return map[string]any{"id": is.ID, "key": is.Key, "fields": fields}
 }

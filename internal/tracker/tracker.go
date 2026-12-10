@@ -37,6 +37,11 @@ type Tracker interface {
 	AddLabel(ctx context.Context, it Item, name string) error
 	// RemoveLabel removes a label from an item. A missing label is no error.
 	RemoveLabel(ctx context.Context, it Item, name string) error
+	// BlockedBy returns the work items that block an item and are not done
+	// yet, as references (e.g. acme/app#12, TEAM-12). It asks the tool
+	// directly, so that a blocker finished a moment ago no longer counts.
+	// The worker does not start a blocked item.
+	BlockedBy(ctx context.Context, it Item) ([]string, error)
 
 	// ProjectData is the template data of the project ({{.project.…}}).
 	ProjectData() map[string]any

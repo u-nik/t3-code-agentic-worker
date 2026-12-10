@@ -32,7 +32,9 @@ func newRunCmd(g *globals) *cobra.Command {
 		Long: `Watch the configured trackers (GitHub, Jira) and start a T3 Code session for
 each work item in the "ready" status, keeping at most "concurrency" sessions
 running. With several trackers the slots are shared and the trackers take
-turns; --tracker limits the run to some of them.
+turns; --tracker limits the run to some of them. A work item that is blocked
+by one that is not done yet (GitHub: "Blocked by", Jira: "is blocked by")
+waits until its blockers are done.
 
 For every work item it starts, t3aw first sets the status to "in_progress" and
 then calls the dispatcher. A slot is freed when the item leaves "in_progress"
@@ -200,6 +202,7 @@ func newStatusCmd(g *globals) *cobra.Command {
 			}
 			var ready [][]tracker.Item
 			var pinned []string             // ready items waiting for another worker
+			var blocked []string            // ready items waiting for their blockers
 			statusOf := map[string]string{} // item id -> status
 			for _, src := range w.Sources {
 				items, err := src.Tracker.Items(cmd.Context())
@@ -222,7 +225,19 @@ func newStatusCmd(g *globals) *cobra.Command {
 					fmt.Fprintf(out, "  sessions: %d of at most %d\n", len(w.Claims(src)), src.Settings.Concurrency)
 				}
 				fmt.Fprintln(out)
-				ready = append(ready, w.Candidates(src, items))
+				var startable []tracker.Item
+				for _, it := range w.Candidates(src, items) {
+					refs, err := src.Tracker.BlockedBy(cmd.Context(), it)
+					if err != nil {
+						return fmt.Errorf("%s: checking whether %s is blocked: %w", src.Name(), it.Ref, err)
+					}
+					if len(refs) > 0 {
+						blocked = append(blocked, fmt.Sprintf("  %s  %s  (blocked by %s)", it.Ref, it.Title, strings.Join(refs, ", ")))
+						continue
+					}
+					startable = append(startable, it)
+				}
+				ready = append(ready, startable)
 				readyName := src.Tracker.Statuses().Names[config.RoleReady]
 				for _, it := range items {
 					if other := w.PinnedTo(it); other != "" && it.Open() && it.Status == readyName {
@@ -253,6 +268,9 @@ func newStatusCmd(g *globals) *cobra.Command {
 			}
 			if len(pinned) > 0 {
 				fmt.Fprintf(out, "\nPinned to other workers: %d\n%s\n", len(pinned), strings.Join(pinned, "\n"))
+			}
+			if len(blocked) > 0 {
+				fmt.Fprintf(out, "\nBlocked by unfinished work items: %d\n%s\n", len(blocked), strings.Join(blocked, "\n"))
 			}
 			fmt.Fprintf(out, "\nWorker id: %s\nState file: %s\n", w.ID, w.State.Path())
 			return nil

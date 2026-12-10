@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -21,6 +22,8 @@ type Client struct {
 	token     string
 	userAgent string
 	http      *http.Client
+	// noDependencies is set when the host does not know issue dependencies.
+	noDependencies atomic.Bool
 }
 
 // NewClient creates a client for the given GraphQL endpoint.
@@ -80,9 +83,12 @@ type gqlRequest struct {
 }
 
 type gqlError struct {
-	Type    string `json:"type"`
-	Message string `json:"message"`
-	Path    []any  `json:"path"`
+	Type       string `json:"type"`
+	Message    string `json:"message"`
+	Path       []any  `json:"path"`
+	Extensions struct {
+		Code string `json:"code"`
+	} `json:"extensions"`
 }
 
 type gqlResponse struct {
@@ -167,9 +173,9 @@ func (c *Client) Do(ctx context.Context, query string, vars map[string]any, out 
 	return nil
 }
 
-// onlyContentErrors reports whether every error points at an item's content,
-// e.g. an issue in a repository the token cannot read.
-func onlyContentErrors(err error) bool {
+// onlyErrorsUnder reports whether every error points into the given field,
+// e.g. "content": an issue in a repository the token cannot read.
+func onlyErrorsUnder(err error, field string) bool {
 	var e *Error
 	if !errors.As(err, &e) || len(e.Errors) == 0 {
 		return false
@@ -177,7 +183,7 @@ func onlyContentErrors(err error) bool {
 	for _, x := range e.Errors {
 		found := false
 		for _, p := range x.Path {
-			if s, ok := p.(string); ok && s == "content" {
+			if s, ok := p.(string); ok && s == field {
 				found = true
 			}
 		}
@@ -186,4 +192,19 @@ func onlyContentErrors(err error) bool {
 		}
 	}
 	return true
+}
+
+// isUndefinedField reports whether the server does not know a field of the
+// query, e.g. a GitHub Enterprise Server version without that feature.
+func isUndefinedField(err error) bool {
+	var e *Error
+	if !errors.As(err, &e) {
+		return false
+	}
+	for _, x := range e.Errors {
+		if x.Extensions.Code == "undefinedField" {
+			return true
+		}
+	}
+	return false
 }

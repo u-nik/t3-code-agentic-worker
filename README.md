@@ -222,12 +222,21 @@ concurrency: 3                    # shared by GitHub and Jira
    - is closed (Jira: a status of the "done" category) or removed from the project (Jira: no longer in a configured status),
    - (cli dispatcher) its T3 thread has ended. If the agent ended without changing the status, the item is moved to `failed` (if configured),
    - has been running longer than `stale_after` (the item stays in `in_progress` for you to look at).
-3. Open items in `ready` that pass the filters fill the free slots from the top of the board. All trackers share the `concurrency` slots and take turns, also from one poll to the next, so a long queue in one tracker does not starve the other. A tracker with its own `concurrency` stops at that limit.
+3. Open items in `ready` that pass the filters and are not [blocked](#blocked-work-items) fill the free slots from the top of the board. All trackers share the `concurrency` slots and take turns, also from one poll to the next, so a long queue in one tracker does not starve the other. A tracker with its own `concurrency` stops at that limit.
 4. For each item, `t3aw` pins it to itself (see [Several workers](#several-workers)), sets `in_progress` and then starts the session. If starting fails, the status goes back to `ready`, and that item is retried after two poll intervals, then with a doubling wait of at most 30 minutes. If the tracker also rejects the move back to `ready`, `t3aw` logs `could not revert status to ready` and the item stays in `in_progress` without a slot; move it back to `ready` yourself to have it picked up again. A configuration problem that would hit every item (no model for the T3 project, unknown T3 project, `t3` not found, wrong webhook URL or secret, task disabled) stops `t3aw run` with a hint instead.
 
 Items someone moved to `in_progress` by hand do not take up a slot. With `--tracker`, only the sessions of the selected trackers count.
 
 Before multiple trackers, the state file was kept per GitHub project; `t3aw` takes it over on the first start.
+
+### Blocked work items
+
+An item in `ready` that is blocked by another one that is not done yet is not started:
+
+- GitHub: the issue has an open issue under "Blocked by" (issue dependencies, in the issue's "Relationships").
+- Jira: the work item "is blocked by" a work item (link type "Blocks") whose status is not in the "done" category.
+
+`t3aw` asks the tracker right before it starts an item, so the item starts in the first poll with a free slot after its last blocker was closed or done. Meanwhile, the next item in the queue takes the slot. `t3aw` logs `issue is blocked` with the blockers once per item, and `t3aw status` lists these items under "Blocked by unfinished work items". A blocker in a repository the token cannot read counts as not done. On a GitHub Enterprise Server without issue dependencies, no issue is blocked. For Jira, each check is one `acli jira workitem view` call, because a search cannot return links.
 
 ### Continuing a session
 
@@ -367,7 +376,7 @@ Anyone who can open issues can write the issue text. Keep a rule in the prompt t
 | --- | --- |
 | `t3aw run` | watch the trackers and start sessions (`--once`, `--dry-run`) |
 | `t3aw validate` | check config, tracker access, status names, prompt and dispatcher |
-| `t3aw status` | work items per status, sessions started by t3aw, ready queue, issues pinned to other workers |
+| `t3aw status` | work items per status, sessions started by t3aw, ready queue, blocked items, issues pinned to other workers |
 | `t3aw prompt` | render the prompt (`--issue N\|KEY-N [--repo owner/name] [--resume]` or `--t3-task`) |
 | `t3aw init` | write an example `agentic-worker.yaml` (`--tracker github\|jira`, repeatable) |
 | `t3aw version` | print the version |

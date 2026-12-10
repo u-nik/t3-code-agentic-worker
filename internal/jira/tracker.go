@@ -278,6 +278,12 @@ func (t *Tracker) RemoveLabel(ctx context.Context, it tracker.Item, name string)
 	return t.acli.EditLabel(ctx, it.Ref, "--remove-labels", name)
 }
 
+// BlockedBy implements tracker.Tracker: the work items linked with "is
+// blocked by" that are not in a status of the "done" category.
+func (t *Tracker) BlockedBy(ctx context.Context, it tracker.Item) ([]string, error) {
+	return t.acli.Blockers(ctx, it.Ref)
+}
+
 var issueFields = []string{
 	"key", "number", "title", "body", "url", "slug", "ref", "type", "priority",
 	"labels", "assignees", "author", "id",

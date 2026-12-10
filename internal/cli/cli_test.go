@@ -27,6 +27,9 @@ type fakeGitHub struct {
 	mu     sync.Mutex
 	status map[string]string   // item id -> status name
 	labels map[string][]string // issue node id -> label names
+	// blockedBy maps an issue node id to the numbers of the open issues it
+	// is blocked by.
+	blockedBy map[string][]int
 }
 
 var options = []map[string]string{
@@ -54,6 +57,15 @@ func (f *fakeGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	_ = json.Unmarshal(raw, &q)
 	var data any
 	switch {
+	case strings.Contains(q.Query, "issueDependenciesSummary"):
+		nodes := []any{}
+		for _, n := range f.blockedBy[q.Variables["id"].(string)] {
+			nodes = append(nodes, map[string]any{"number": n, "state": "OPEN", "repository": map[string]any{"nameWithOwner": "acme/app"}})
+		}
+		data = map[string]any{"node": map[string]any{
+			"issueDependenciesSummary": map[string]any{"blockedBy": len(nodes), "totalBlockedBy": len(nodes)},
+			"blockedBy":                map[string]any{"nodes": nodes},
+		}}
 	case strings.Contains(q.Query, "repositoryOwner"):
 		data = map[string]any{"repositoryOwner": map[string]any{"__typename": "Organization", "projectV2": map[string]any{
 			"id": "PVT", "title": "Board", "url": "https://github.com/orgs/acme/projects/1", "number": 1, "closed": false,
@@ -239,6 +251,32 @@ func TestPinnedToOtherWorker(t *testing.T) {
 		if !strings.Contains(out, want) {
 			t.Errorf("status output missing %q:\n%s", want, out)
 		}
+	}
+}
+
+func TestBlockedIssueIsNotStarted(t *testing.T) {
+	dir, gh, hooks := setup(t)
+	cfgPath := filepath.Join(dir, config.FileName)
+	gh.blockedBy = map[string][]int{"I_i1": {9}} // #1 is blocked by the open #9
+
+	out, err := run(t, "status", "-c", cfgPath)
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	for _, want := range []string{"Ready queue: 2", "Blocked by unfinished work items: 1", "acme/app#1  Issue i1  (blocked by acme/app#9)"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("status output missing %q:\n%s", want, out)
+		}
+	}
+
+	if out, err := run(t, "run", "--once", "-c", cfgPath); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	if len(*hooks) != 2 || gh.status["i1"] != "Ready" || gh.status["i2"] != "In Progress" || gh.status["i3"] != "In Progress" {
+		t.Fatalf("#1 must wait for #9: hooks=%d statuses=%v", len(*hooks), gh.status)
+	}
+	if len(gh.labels["I_i1"]) != 0 {
+		t.Errorf("a blocked issue must not be pinned: %v", gh.labels["I_i1"])
 	}
 }
 

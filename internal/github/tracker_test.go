@@ -45,6 +45,9 @@ func (b *fakeBoard) RemoveLabel(_ context.Context, is *Issue, name string) error
 	b.sets = append(b.sets, is.NodeID+"-"+name)
 	return nil
 }
+func (b *fakeBoard) Blockers(_ context.Context, id string) ([]string, error) {
+	return []string{"blockers of " + id}, nil
+}
 
 func TestResolveStatusesUnknown(t *testing.T) {
 	_, err := ResolveStatuses(map[string]string{"ready": "Todo"}, fixtureProject())
@@ -84,6 +87,9 @@ func TestTrackerItemsAndStatus(t *testing.T) {
 	}
 	if body, _ := tr.Body(context.Background(), items[0]); body != "body of I1" {
 		t.Errorf("body = %q", body)
+	}
+	if refs, err := tr.BlockedBy(context.Background(), items[0]); err != nil || len(refs) != 1 || refs[0] != "blockers of I1" {
+		t.Errorf("blocked by = %v, %v", refs, err)
 	}
 	data := tr.IssueData(items[0], "b")
 	if data["item_id"] != "i1" || data["node_id"] != "I1" || data["ref"] != "acme/app#1" || data["slug"] != "one" {

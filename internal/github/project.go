@@ -239,7 +239,7 @@ func (c *Client) Items(ctx context.Context, p *Project) ([]Item, error) {
 			} `json:"node"`
 		}
 		vars := map[string]any{"id": p.ID, "field": p.StatusField.Name, "cursor": cursor}
-		if err := c.Do(ctx, itemsQuery, vars, &data); err != nil && !onlyContentErrors(err) {
+		if err := c.Do(ctx, itemsQuery, vars, &data); err != nil && !onlyErrorsUnder(err, "content") {
 			return nil, err
 		}
 		if data.Node == nil {
@@ -305,6 +305,75 @@ func (c *Client) IssueBody(ctx context.Context, issueNodeID string) (string, err
 		return "", fmt.Errorf("issue %s not found", issueNodeID)
 	}
 	return data.Node.Body, nil
+}
+
+// maxBlockers is how many of an issue's blockers are listed by name.
+const maxBlockers = 50
+
+const blockersQuery = `
+query($id: ID!, $first: Int!) {
+  node(id: $id) {
+    ... on Issue {
+      issueDependenciesSummary { blockedBy totalBlockedBy }
+      blockedBy(first: $first) { nodes { number state repository { nameWithOwner } } }
+    }
+  }
+}`
+
+// Blockers returns the open issues an issue is blocked by, as
+// owner/name#number. Blockers the token cannot see count too. A GitHub host
+// without issue dependencies has no blockers.
+func (c *Client) Blockers(ctx context.Context, issueNodeID string) ([]string, error) {
+	if c.noDependencies.Load() {
+		return nil, nil
+	}
+	var data struct {
+		Node *struct {
+			Summary *struct {
+				BlockedBy      int `json:"blockedBy"`      // open ones
+				TotalBlockedBy int `json:"totalBlockedBy"` // open and closed
+			} `json:"issueDependenciesSummary"`
+			BlockedBy struct {
+				Nodes []*struct {
+					Number     int    `json:"number"`
+					State      string `json:"state"`
+					Repository struct {
+						NameWithOwner string `json:"nameWithOwner"`
+					} `json:"repository"`
+				} `json:"nodes"`
+			} `json:"blockedBy"`
+		} `json:"node"`
+	}
+	err := c.Do(ctx, blockersQuery, map[string]any{"id": issueNodeID, "first": maxBlockers}, &data)
+	if isUndefinedField(err) {
+		c.noDependencies.Store(true)
+		return nil, nil
+	}
+	if err != nil && !onlyErrorsUnder(err, "blockedBy") {
+		return nil, err
+	}
+	if data.Node == nil {
+		return nil, fmt.Errorf("issue %s not found", issueNodeID)
+	}
+	var open []string
+	listed := 0
+	for _, n := range data.Node.BlockedBy.Nodes {
+		if n == nil {
+			continue
+		}
+		listed++
+		if strings.EqualFold(n.State, "OPEN") {
+			open = append(open, fmt.Sprintf("%s#%d", n.Repository.NameWithOwner, n.Number))
+		}
+	}
+	// Blockers in repositories the token cannot read are not listed, but
+	// the summary counts them; their state is unknown, so they block.
+	if s := data.Node.Summary; s != nil {
+		if hidden := min(s.TotalBlockedBy-listed, s.BlockedBy-len(open)); hidden > 0 {
+			open = append(open, fmt.Sprintf("%d more not visible to the token", hidden))
+		}
+	}
+	return open, nil
 }
 
 const setStatusMutation = `
