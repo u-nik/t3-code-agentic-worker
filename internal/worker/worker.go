@@ -650,6 +650,9 @@ func (w *Worker) pin(ctx context.Context, src *Source, it tracker.Item) (added b
 }
 
 func (w *Worker) unpin(ctx context.Context, src *Source, it tracker.Item) {
+	// The claim's context may have run out by now; the label must still go.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
+	defer cancel()
 	label := PinPrefix + w.ID
 	if err := src.Tracker.RemoveLabel(ctx, it, label); err != nil {
 		w.Log.Error("could not remove the pin label; remove it on the board", "issue", it.Ref, "label", label, "err", err)

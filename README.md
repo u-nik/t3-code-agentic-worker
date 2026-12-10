@@ -133,7 +133,7 @@ filters:
 concurrency: 2             # sessions running at the same time, shared by all trackers
 poll_interval: 60s
 stale_after: 0             # e.g. 6h: free the slot of a session running longer
-# worker_id: mac-studio    # this machine's name in the pin label t3aw:<id> (default: host name); set it in the local file
+# worker_id: mac-studio    # this machine's name in the pin label t3aw:<id> (default: from the host name); set it in the local file
 
 dispatcher:
   type: webhook            # webhook | cli
@@ -239,12 +239,15 @@ The webhook dispatcher always starts a new session; its prompt asks the agent to
 
 Several `t3aw` instances, each on its own machine with its own T3 Code environment, can watch the same board. A thread lives in one environment only, so an issue that comes back to `ready` has to go back to the worker that started it. That is what the **pin** does:
 
-- Every worker has an id: `worker_id`, or the machine's host name (`t3aw validate` and `t3aw status` show it). Set `worker_id` in `agentic-worker.local.yaml`; every worker on a board needs a different one.
+- Every worker has an id: `worker_id`, or one made from the machine's host name (`t3aw validate` and `t3aw status` show it). Set `worker_id` in `agentic-worker.local.yaml`; every worker on a board needs a different one.
+  The default takes the host name up to the first dot, in lower case. Characters other than `a`-`z`, `0`-`9`, `_` and `-` become `-`, and the id is cut to 40 characters. So `mac.home` and `mac.office` both get the id `mac`. Such workers take each other's issues for their own, so give them different ids.
 - Before `t3aw` starts an issue, it adds the label `t3aw:<worker id>`. The label stays on the issue.
 - An issue in `ready` with another worker's label is left alone. It waits for that worker, also while that worker has no free slot. `t3aw status` lists these issues under "Pinned to other workers".
-- To hand an issue to another worker, for example because a machine is gone for good, remove the label. The next free worker starts a new session for it.
+- To hand an issue to another worker, for example because a machine is gone for good, remove the label. The next free worker starts a new session for it. If the original worker is still running, replace its label with `t3aw:<new worker id>` instead: once its session has ended, the original worker would take the issue again.
 
 Two workers can see a new issue in the same poll. To keep both from starting it, a worker that adds its label waits 10 seconds and reads the labels again. If another worker's label is there too, the worker with the smaller id (in alphabetical order) takes the issue. The other one removes its label and leaves the issue alone. If an issue does not start (for example, the T3 thread cannot be created), the worker removes the label it just added, so that the issue is free again.
+
+The wait is not a lock. If a tracker call takes longer than 10 seconds between reading the labels and adding the label, two workers can still start the same issue.
 
 ## Dispatchers
 
