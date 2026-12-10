@@ -105,7 +105,7 @@ The agent also uses `acli` to read the work item, comment and change its status,
 
 `agentic-worker.yaml` is meant to be committed. Values for one machine only (the webhook URL, a different concurrency, …) go into `agentic-worker.local.yaml` next to it. That file is merged on top and belongs in `.gitignore`. Unknown keys are errors.
 
-`t3aw run` checks both files before every poll and takes over changes (prompts, statuses, filters, concurrency, poll interval, dispatcher, …) without a restart; running sessions keep their slots. If the changed configuration is invalid, it logs the error and goes on with the previous one. Only `state_file` and `worker_id` need a restart.
+`t3aw run` checks both files before every poll and takes over changes (prompts, statuses, filters, concurrency, poll interval, dispatcher, …) without a restart. Running sessions keep their slots, also when their tracker is disabled or their dispatcher changes. If the changed configuration cannot be loaded, it logs the error, goes on with the previous one and tries again on every poll. Only `state_file` and `worker_id` need a restart.
 
 The file has one section per tracker (`github`, `jira`; at least one) and shared settings that apply to all of them. See [Trackers](#trackers) for Jira and for using both.
 

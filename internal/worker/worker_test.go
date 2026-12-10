@@ -841,3 +841,41 @@ func TestReloadTakesOverChangedConfig(t *testing.T) {
 		t.Fatalf("res %+v err %v prompt %q", res, err, d.reqs[0].Prompt)
 	}
 }
+
+type namedDispatcher struct {
+	*fakeDispatcher
+	name string
+}
+
+func (d namedDispatcher) Name() string { return d.name }
+
+func TestReloadKeepsSlotsOfRemovedTrackerAndReplacedDispatcher(t *testing.T) {
+	board := &fakeBoard{items: []github.Item{issue("a", 1, "Ready")}}
+	jf := jiratest.New(jiraIssue(1, "Ready"))
+	cli := trackingDispatcher{&fakeDispatcher{trackOK: true, sessions: map[string]dispatch.SessionState{}}}
+	w := newWorker(t, "concurrency: 1\n", board, jf, cli)
+	if res, _ := w.Tick(context.Background()); !reflect.DeepEqual(res.Started, []string{"acme/app#1"}) {
+		t.Fatalf("started %v", res.Started)
+	}
+
+	// GitHub is disabled and the dispatcher becomes one that cannot check threads.
+	hook := namedDispatcher{&fakeDispatcher{}, "hook"}
+	next := newWorker(t, "concurrency: 1\n", nil, jf, hook)
+	w.Reload = func(context.Context) (*config.Config, []*Source, error) { return next.Config, next.Sources, nil }
+	if !w.reload(context.Background()) {
+		t.Fatal("not reloaded")
+	}
+	// The agent moved #1 to review while its thread still works: it keeps the slot.
+	board.setStatus("a", "In Review")
+	if res, _ := w.Tick(context.Background()); res.Running != 1 || len(res.Started) != 0 {
+		t.Fatalf("the running session must keep its slot: %+v", res)
+	}
+	cli.sessions["s-acme/app#1"] = dispatch.SessionState{Status: "idle"}
+	res, _ := w.Tick(context.Background())
+	if !reflect.DeepEqual(res.Released, []string{"acme/app#1"}) || !reflect.DeepEqual(res.Started, []string{"TEAM-1"}) {
+		t.Fatalf("released %v started %v", res.Released, res.Started)
+	}
+	if len(w.Sources) != 1 || w.Sources[0].Name() != config.TrackerJira {
+		t.Errorf("the removed tracker must go once drained: %d sources", len(w.Sources))
+	}
+}

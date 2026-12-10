@@ -52,6 +52,12 @@ configuration stays in use.`,
 			if err != nil {
 				return err
 			}
+			path, err := g.findConfig()
+			if err != nil {
+				return err
+			}
+			g.configPath = path
+			loaded := configContent(path)
 			e, err := g.setup(ctx, log)
 			if err != nil {
 				return err
@@ -72,7 +78,7 @@ configuration stays in use.`,
 				}
 				return nil
 			}
-			w.Reload = g.configReloader(e)
+			w.Reload = g.configReloader(e, loaded)
 			return w.Run(ctx)
 		},
 	}

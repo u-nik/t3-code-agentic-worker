@@ -88,17 +88,24 @@ func (g *globals) logger(w io.Writer) (*slog.Logger, error) {
 }
 
 func (g *globals) loadConfig() (*config.Config, error) {
-	path := g.configPath
-	if path == "" {
-		wd, err := os.Getwd()
-		if err != nil {
-			return nil, err
-		}
-		if path, err = config.Find(wd); err != nil {
-			return nil, err
-		}
+	path, err := g.findConfig()
+	if err != nil {
+		return nil, err
 	}
 	return config.Load(path)
+}
+
+// findConfig returns --config, or the agentic-worker.yaml found from the
+// current directory upwards.
+func (g *globals) findConfig() (string, error) {
+	if g.configPath != "" {
+		return g.configPath, nil
+	}
+	wd, err := os.Getwd()
+	if err != nil {
+		return "", err
+	}
+	return config.Find(wd)
 }
 
 func (g *globals) userAgent() string { return "t3aw/" + g.build.Version }
@@ -268,24 +275,32 @@ func (g *globals) addDispatchers(e *env) error {
 // configReloader returns a worker.Reload function: before every poll it
 // compares the configuration files with what was loaded and, when they
 // changed, loads them again and builds new sources with their dispatchers.
-// The state file stays the one opened at startup.
-func (g *globals) configReloader(e *env) func(context.Context) (*config.Config, []*worker.Source, error) {
+// loaded is the content read before e was set up. A change that fails to
+// load is retried on every poll, since the cause may be a passing tracker
+// outage, but reported only once. The state file and worker id stay the
+// ones from startup.
+func (g *globals) configReloader(e *env, loaded string) func(context.Context) (*config.Config, []*worker.Source, error) {
 	g.configPath = e.cfg.Path
 	stateFile, workerID := e.cfg.StateFile, e.cfg.WorkerID
-	last := configContent(e.cfg.Path)
+	last, failed := loaded, ""
 	return func(ctx context.Context) (*config.Config, []*worker.Source, error) {
 		cur := configContent(g.configPath)
 		if cur == last {
 			return nil, nil, nil
 		}
-		last = cur // a broken file is reported once, not on every poll
 		ne, err := g.setup(ctx, e.log)
+		if err == nil {
+			err = g.addDispatchers(ne)
+		}
 		if err != nil {
+			if cur == failed {
+				e.log.Debug("changed configuration still cannot be loaded", "err", err)
+				return nil, nil, nil
+			}
+			failed = cur
 			return nil, nil, err
 		}
-		if err := g.addDispatchers(ne); err != nil {
-			return nil, nil, err
-		}
+		last, failed = cur, ""
 		if ne.cfg.StateFile != stateFile || ne.cfg.WorkerID != workerID {
 			e.log.Warn("state_file and worker_id changes take effect after a restart", "state_file", stateFile, "worker_id", workerID)
 		}
