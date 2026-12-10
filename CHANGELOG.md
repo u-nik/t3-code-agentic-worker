@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.5.0](https://github.com/u-nik/t3-code-agentic-worker/compare/v0.4.1...v0.5.0) (2026-12-10)
+
+
+### Features
+
+* pin work items to the worker that started them ([#13](https://github.com/u-nik/t3-code-agentic-worker/issues/13)) ([e25b9fd](https://github.com/u-nik/t3-code-agentic-worker/commit/e25b9fd4d1547b57bc95a9015209a5c35d3150b1))
+
 ## [0.4.1](https://github.com/u-nik/t3-code-agentic-worker/compare/v0.4.0...v0.4.1) (2026-12-09)
 
 
