@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.7.0](https://github.com/u-nik/t3-code-agentic-worker/compare/v0.6.0...v0.7.0) (2026-12-15)
+
+
+### ⚠ BREAKING CHANGES
+
+* `dispatcher.type: webhook`, the `dispatcher.webhook` settings, T3AW_WEBHOOK_URL/T3AW_WEBHOOK_SECRET and `t3aw prompt --t3-task` are gone. `type: webhook` and a `webhook` block are now configuration errors; configure `dispatcher.cli` instead. Configurations without `type` now use the cli dispatcher.
+
+### Features
+
+* remove the T3 Code webhook dispatcher ([#19](https://github.com/u-nik/t3-code-agentic-worker/issues/19)) ([9428e93](https://github.com/u-nik/t3-code-agentic-worker/commit/9428e937941770eafe095f6715118f69ffe58856))
+* run several workflows per tracker ([#18](https://github.com/u-nik/t3-code-agentic-worker/issues/18)) ([c76766c](https://github.com/u-nik/t3-code-agentic-worker/commit/c76766c8e2cff2d897aa6fbd86cb35047d460a44))
+
 ## [0.6.0](https://github.com/u-nik/t3-code-agentic-worker/compare/v0.5.0...v0.6.0) (2026-12-10)
 
 
