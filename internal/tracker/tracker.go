@@ -42,6 +42,15 @@ type Tracker interface {
 	// directly, so that a blocker finished a moment ago no longer counts.
 	// The worker does not start a blocked item.
 	BlockedBy(ctx context.Context, it Item) ([]string, error)
+	// Me returns the user the tracker acts as: the user of the GitHub token,
+	// the account acli is logged in with. It is the zero User unless the
+	// plugin was opened to know it (Options.User).
+	Me() User
+	// Assignees loads the current assignees of an item directly, like Labels.
+	Assignees(ctx context.Context, it Item) ([]User, error)
+	// Assign makes Me an assignee of the item. GitHub adds it to the
+	// assignees; Jira, which has one assignee, replaces it.
+	Assign(ctx context.Context, it Item) error
 
 	// ProjectData is the template data of the project ({{.project.…}}).
 	ProjectData() map[string]any
@@ -82,8 +91,39 @@ type Item struct {
 	// Repository is owner/name of the code repository, if the tool knows it.
 	Repository string
 	Labels     []string
+	Assignees  []User
 	// Raw is tracker-specific data for the plugin itself.
 	Raw any
+}
+
+// User is an account of a tracker.
+type User struct {
+	// ID identifies the account: the GitHub login, the email address of the
+	// Atlassian account. Jira hides the address of some users; their ID is
+	// empty.
+	ID string
+	// Name is for people: the GitHub login, the Jira display name.
+	Name string
+}
+
+// Is reports whether u and o are the same account (case-insensitive). A
+// user without an ID is nobody.
+func (u User) Is(o User) bool { return u.ID != "" && strings.EqualFold(u.ID, o.ID) }
+
+func (u User) String() string {
+	if u.Name != "" {
+		return u.Name
+	}
+	return u.ID
+}
+
+// Names joins the names of users for logs and command output.
+func Names(users []User) string {
+	names := make([]string, len(users))
+	for i, u := range users {
+		names[i] = u.String()
+	}
+	return strings.Join(names, ", ")
 }
 
 // Open reports whether work on the item can still continue.

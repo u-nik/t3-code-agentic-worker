@@ -28,6 +28,8 @@ type fakeGitHub struct {
 	mu     sync.Mutex
 	status map[string]string   // item id -> status name
 	labels map[string][]string // issue node id -> label names
+	// assignees maps an issue node id to the logins of its assignees.
+	assignees map[string][]string
 	// blockedBy maps an issue node id to the numbers of the open issues it
 	// is blocked by.
 	blockedBy map[string][]int
@@ -72,6 +74,16 @@ func (f *fakeGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			"id": "PVT", "title": "Board", "url": "https://github.com/orgs/acme/projects/1", "number": 1, "closed": false,
 			"field": map[string]any{"__typename": "ProjectV2SingleSelectField", "id": "FIELD", "name": "Status", "options": options},
 		}}}
+	case strings.Contains(q.Query, "viewer"):
+		data = map[string]any{"viewer": map[string]any{"id": "U_robot", "login": "robot"}}
+	case strings.Contains(q.Query, "addAssigneesToAssignable"):
+		id := q.Variables["id"].(string)
+		if q.Variables["users"].([]any)[0] == "U_robot" && !slices.Contains(f.assignees[id], "robot") {
+			f.assignees[id] = append(f.assignees[id], "robot")
+		}
+		data = map[string]any{"addAssigneesToAssignable": map[string]any{}}
+	case strings.Contains(q.Query, "assignees(first: 100)"):
+		data = map[string]any{"node": map[string]any{"assignees": logins(f.assignees[q.Variables["id"].(string)])}}
 	case strings.Contains(q.Query, "repository(owner"):
 		data = map[string]any{"repository": map[string]any{"id": "R", "label": map[string]any{"id": "L:" + q.Variables["label"].(string)}}}
 	case strings.Contains(q.Query, "addLabelsToLabelable"):
@@ -101,7 +113,7 @@ func (f *fakeGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 					"__typename": "Issue", "id": "I_" + id, "number": i + 1, "title": "Issue " + id,
 					"url": "https://github.com/acme/app/issues/" + id, "state": "OPEN",
 					"repository": map[string]any{"nameWithOwner": "acme/app", "name": "app", "owner": map[string]any{"login": "acme"}},
-					"labels":     map[string]any{"nodes": labels}, "assignees": map[string]any{"nodes": []any{}},
+					"labels":     map[string]any{"nodes": labels}, "assignees": logins(f.assignees["I_"+id]),
 				},
 			})
 		}
@@ -114,6 +126,15 @@ func (f *fakeGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_ = json.NewEncoder(w).Encode(map[string]any{"data": data})
+}
+
+// logins returns the assignees connection of a GraphQL issue.
+func logins(users []string) map[string]any {
+	nodes := []any{}
+	for _, u := range users {
+		nodes = append(nodes, map[string]any{"login": u})
+	}
+	return map[string]any{"nodes": nodes}
 }
 
 // fakeT3 answers the t3 CLI: thread start adds a running thread, thread
@@ -169,7 +190,7 @@ func setup(t *testing.T) (dir string, gh *fakeGitHub, t3 *fakeT3) {
 // fake GitHub, a fake acli and a fake t3 CLI.
 func setupWith(t *testing.T, trackers ...string) (dir string, gh *fakeGitHub, jf *jiratest.Fake, t3 *fakeT3) {
 	t.Helper()
-	gh = &fakeGitHub{status: map[string]string{"i1": "Ready", "i2": "Ready", "i3": "Ready"}, labels: map[string][]string{}}
+	gh = &fakeGitHub{status: map[string]string{"i1": "Ready", "i2": "Ready", "i3": "Ready"}, labels: map[string][]string{}, assignees: map[string][]string{}}
 	claimDelay = 0
 	t.Cleanup(func() { claimDelay = worker.DefaultClaimDelay })
 	ghSrv := httptest.NewServer(gh)
@@ -294,6 +315,61 @@ func TestPinnedToOtherWorker(t *testing.T) {
 		if !strings.Contains(out, want) {
 			t.Errorf("status output missing %q:\n%s", want, out)
 		}
+	}
+}
+
+func TestAssignee(t *testing.T) {
+	dir, gh, jf, t3 := setupWith(t, config.TrackerGitHub, config.TrackerJira)
+	cfgPath := filepath.Join(dir, config.FileName)
+	gh.assignees["I_i1"] = []string{"amy"} // another user's issue
+	jf.SetAssignee("TEAM-2", &jiratest.User{Name: "Amy", Email: "amy@example.com"})
+
+	out, err := run(t, "validate", "-c", cfgPath)
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	both := " (assigned to the work items it starts; work items assigned to other users are left alone)"
+	for _, want := range []string{"assignee:    robot" + both, "assignee:    robot@example.com" + both} {
+		if !strings.Contains(out, want) {
+			t.Errorf("validate output missing %q:\n%s", want, out)
+		}
+	}
+	out, err = run(t, "status", "-c", cfgPath)
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	for _, want := range []string{"Assigned to other users: 2", "acme/app#1  Issue i1  (assigned to amy)", "TEAM-2  Jira two  (assigned to Amy)", "Ready queue: 3"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("status output missing %q:\n%s", want, out)
+		}
+	}
+
+	if out, err := run(t, "run", "--once", "-c", cfgPath); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	if n := len(t3.started()); n != 2 || gh.status["i1"] != "Ready" || jf.Status("TEAM-2") != "Ready" {
+		t.Fatalf("the issues of other users must wait: threads=%d statuses=%v TEAM-2 %s", n, gh.status, jf.Status("TEAM-2"))
+	}
+	if got := gh.assignees["I_i2"]; !slices.Equal(got, []string{"robot"}) {
+		t.Errorf("assignees of #2 = %v", got)
+	}
+	if a := jf.Assignee("TEAM-1"); a == nil || a.Email != "robot@example.com" {
+		t.Errorf("assignee of TEAM-1 = %+v", a)
+	}
+
+	// Without the restriction, the other user's issue is next.
+	if err := os.WriteFile(filepath.Join(dir, config.LocalFileName), []byte("assignee: {skip_others: false}\nconcurrency: 3\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out, err = run(t, "validate", "-c", cfgPath)
+	if err != nil || !strings.Contains(out, "assignee:    robot (assigned to the work items it starts)\n") {
+		t.Errorf("validate (%v):\n%s", err, out)
+	}
+	if out, err := run(t, "run", "--once", "-c", cfgPath); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	if got := gh.assignees["I_i1"]; gh.status["i1"] != "In Progress" || !slices.Equal(got, []string{"amy", "robot"}) {
+		t.Errorf("status %s, assignees of #1 = %v", gh.status["i1"], got)
 	}
 }
 

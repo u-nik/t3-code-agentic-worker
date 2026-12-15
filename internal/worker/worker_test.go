@@ -48,6 +48,48 @@ type fakeBoard struct {
 	// blocked by; only open ones count.
 	blockedBy  map[string][]string
 	blockerErr error
+	// assignOps records added assignees: nodeID@login.
+	assignOps []string
+	// noAssign makes GitHub skip the assignment silently, as it does for a
+	// user without access to the repository.
+	noAssign bool
+	// afterItems runs once after the next Items call, to change the board
+	// between the poll and the start of an item.
+	afterItems func()
+}
+
+// viewer is the user of the fake token.
+var viewer = github.Viewer{ID: "U_robot", Login: "robot"}
+
+func (b *fakeBoard) Viewer(context.Context) (github.Viewer, error) { return viewer, nil }
+
+func (b *fakeBoard) IssueAssignees(_ context.Context, nodeID string) ([]string, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if is := b.issue(nodeID); is != nil {
+		return slices.Clone(is.Assignees), nil
+	}
+	return nil, errors.New("issue not found")
+}
+
+func (b *fakeBoard) AddAssignee(_ context.Context, nodeID, userID string) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if userID != viewer.ID {
+		return errors.New("unknown user")
+	}
+	b.assignOps = append(b.assignOps, nodeID+"@"+viewer.Login)
+	if is := b.issue(nodeID); is != nil && !b.noAssign && !slices.Contains(is.Assignees, viewer.Login) {
+		is.Assignees = append(is.Assignees, viewer.Login)
+	}
+	return nil
+}
+
+// assign sets the assignees of an issue, as a human would.
+func (b *fakeBoard) assign(nodeID string, logins ...string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.issue(nodeID).Assignees = logins
 }
 
 func (b *fakeBoard) Blockers(_ context.Context, nodeID string) ([]string, error) {
@@ -66,6 +108,10 @@ func (b *fakeBoard) Blockers(_ context.Context, nodeID string) ([]string, error)
 }
 
 func (b *fakeBoard) Items(context.Context, *github.Project) ([]github.Item, error) {
+	if f := b.afterItems; f != nil {
+		b.afterItems = nil
+		defer f() // after the unlock
+	}
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	out := make([]github.Item, len(b.items))
@@ -74,6 +120,7 @@ func (b *fakeBoard) Items(context.Context, *github.Project) ([]github.Item, erro
 		if it.Issue != nil {
 			is := *it.Issue
 			is.Labels = slices.Clone(is.Labels)
+			is.Assignees = slices.Clone(is.Assignees)
 			cp.Issue = &is
 		}
 		out[i] = cp
@@ -247,9 +294,13 @@ func newWorker(t *testing.T, cfgYAML string, board *fakeBoard, jf *jiratest.Fake
 		var tr tracker.Tracker
 		switch ts.Tracker {
 		case config.TrackerGitHub:
-			tr, err = github.NewTracker(board, project(), ts.Statuses)
+			var gh *github.Tracker
+			if gh, err = github.NewTracker(board, project(), ts.Statuses); err == nil && ts.UsesAssignee() {
+				err = gh.LoadUser(context.Background())
+			}
+			tr = gh
 		case config.TrackerJira:
-			tr, err = jira.Open(context.Background(), jira.Options{Project: cfg.Jira.Project, OrderBy: cfg.Jira.OrderBy, Statuses: ts.Statuses, Others: cfg.StatusNames(ts.Tracker), Run: jf.Run})
+			tr, err = jira.Open(context.Background(), jira.Options{Project: cfg.Jira.Project, OrderBy: cfg.Jira.OrderBy, Statuses: ts.Statuses, Others: cfg.StatusNames(ts.Tracker), User: ts.UsesAssignee(), Run: jf.Run})
 		}
 		if err != nil {
 			t.Fatal(err)
@@ -1175,5 +1226,160 @@ func TestJiraWorkflowKeepsTheBuildSession(t *testing.T) {
 	}
 	if _, ok := w.State.Previous("jira", "jira:1"); !ok {
 		t.Error("the build session must be kept while the work item is in review")
+	}
+}
+
+func TestAssigneeOfStartedIssues(t *testing.T) {
+	board := &fakeBoard{items: []github.Item{
+		issue("a", 1, "Ready"),
+		issue("b", 2, "Ready"),
+		issue("c", 3, "Ready"),
+		issue("d", 4, "Ready"),
+		issue("e", 5, "Ready", "t3aw:w1"),
+	}}
+	board.assign("I_b", "amy")          // another user's issue
+	board.assign("I_c", "ROBOT")        // already this worker's user's (logins ignore case)
+	board.assign("I_d", "amy", "robot") // shared with another user
+	board.assign("I_e", "amy")          // reassigned after this worker started it earlier
+	w := newWorker(t, "concurrency: 5\n", board, nil, &fakeDispatcher{})
+	src := w.Sources[0]
+	var others []string
+	for _, it := range w.AssignedElsewhere(src, items(t, src)) {
+		others = append(others, it.Ref+" "+tracker.Names(it.Assignees))
+	}
+	if want := []string{"acme/app#2 amy", "acme/app#5 amy"}; !reflect.DeepEqual(others, want) {
+		t.Errorf("assigned elsewhere = %v", others)
+	}
+
+	res, err := w.Tick(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(res.Started, []string{"acme/app#1", "acme/app#3", "acme/app#4"}) || res.Ready != 3 {
+		t.Fatalf("started %v ready %d", res.Started, res.Ready)
+	}
+	if !reflect.DeepEqual(board.assignOps, []string{"I_a@robot"}) {
+		t.Errorf("assign ops = %v", board.assignOps)
+	}
+	if got, _ := board.IssueAssignees(context.Background(), "I_a"); !reflect.DeepEqual(got, []string{"robot"}) {
+		t.Errorf("assignees of #1 = %v", got)
+	}
+	if slices.ContainsFunc(board.labelOps, func(op string) bool { return strings.HasPrefix(op, "I_b") }) {
+		t.Errorf("another user's issue must not be pinned: %v", board.labelOps)
+	}
+}
+
+func TestIssueAssignedMeanwhileIsLeftAlone(t *testing.T) {
+	board := &fakeBoard{items: []github.Item{issue("a", 1, "Ready"), issue("b", 2, "Ready")}}
+	d := &fakeDispatcher{}
+	w := newWorker(t, "concurrency: 1\n", board, nil, d)
+	// Someone takes #1 for another user after the poll loaded it.
+	board.afterItems = func() { board.assign("I_a", "amy") }
+	res, err := w.Tick(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(res.Started, []string{"acme/app#2"}) || len(res.Failed) != 0 {
+		t.Fatalf("started %v failed %v", res.Started, res.Failed)
+	}
+	if !reflect.DeepEqual(board.sets, []string{"b=In Progress"}) || !reflect.DeepEqual(board.labelOps, []string{"I_b+t3aw:w1"}) {
+		t.Errorf("#1 must stay untouched: sets %v label ops %v", board.sets, board.labelOps)
+	}
+	if _, waits := w.backoff["a"]; waits {
+		t.Error("an issue of another user is no failure")
+	}
+}
+
+func TestAssigneeSettings(t *testing.T) {
+	// Work items of other users are taken too; GitHub adds the user.
+	board := &fakeBoard{items: []github.Item{issue("a", 1, "Ready")}}
+	board.assign("I_a", "amy")
+	w := newWorker(t, "assignee: {skip_others: false}\n", board, nil, &fakeDispatcher{})
+	if res, _ := w.Tick(context.Background()); !reflect.DeepEqual(res.Started, []string{"acme/app#1"}) {
+		t.Fatalf("started %v", res.Started)
+	}
+	if got, _ := board.IssueAssignees(context.Background(), "I_a"); !reflect.DeepEqual(got, []string{"amy", "robot"}) {
+		t.Errorf("assignees = %v", got)
+	}
+
+	// No assignment, but the work items of other users are left alone.
+	board = &fakeBoard{items: []github.Item{issue("a", 1, "Ready"), issue("b", 2, "Ready")}}
+	board.assign("I_b", "amy")
+	w = newWorker(t, "concurrency: 2\nassignee: {assign: false}\n", board, nil, &fakeDispatcher{})
+	if res, _ := w.Tick(context.Background()); !reflect.DeepEqual(res.Started, []string{"acme/app#1"}) {
+		t.Fatalf("started %v", res.Started)
+	}
+	if len(board.assignOps) != 0 {
+		t.Errorf("assign ops = %v", board.assignOps)
+	}
+
+	// Both off: the tracker does not need its user.
+	board = &fakeBoard{items: []github.Item{issue("a", 1, "Ready")}}
+	board.assign("I_a", "amy")
+	w = newWorker(t, "github: {owner: acme, project: 1, assignee: {assign: false, skip_others: false}}\n", board, nil, &fakeDispatcher{})
+	if me := w.Sources[0].Tracker.Me(); me.ID != "" {
+		t.Errorf("me = %+v", me)
+	}
+	if res, _ := w.Tick(context.Background()); len(res.Started) != 1 || len(board.assignOps) != 0 {
+		t.Fatalf("started %v assign ops %v", res.Started, board.assignOps)
+	}
+}
+
+func TestRefusedAssignmentDoesNotStopTheSession(t *testing.T) {
+	board := &fakeBoard{items: []github.Item{issue("a", 1, "Ready")}, noAssign: true}
+	d := &fakeDispatcher{}
+	w := newWorker(t, "", board, nil, d)
+	var logs strings.Builder
+	w.Log = slog.New(slog.NewTextHandler(&logs, nil))
+	res, err := w.Tick(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(res.Started, []string{"acme/app#1"}) || len(res.Failed) != 0 || !w.State.Has("a") {
+		t.Fatalf("started %v failed %v", res.Started, res.Failed)
+	}
+	if !strings.Contains(logs.String(), "could not assign the issue") || strings.Contains(logs.String(), "assigned_to") {
+		t.Errorf("logs:\n%s", logs.String())
+	}
+}
+
+func TestJiraAssignee(t *testing.T) {
+	mine, other, hidden := jiraIssue(2, "Ready"), jiraIssue(3, "Ready"), jiraIssue(4, "Ready")
+	mine.Assignee = &jiratest.User{Name: "Robot", Email: "ROBOT@example.com"}
+	other.Assignee = &jiratest.User{Name: "Amy", Email: "amy@example.com"}
+	hidden.Assignee = &jiratest.User{Name: "Bob"} // Jira hides Bob's email address
+	jf := jiratest.New(jiraIssue(1, "Ready"), mine, other, hidden)
+	w := newWorker(t, "concurrency: 5\n", nil, jf, &fakeDispatcher{})
+	if me := w.Sources[0].Tracker.Me(); me.ID != "robot@example.com" {
+		t.Errorf("me = %+v", me)
+	}
+	res, err := w.Tick(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(res.Started, []string{"TEAM-1", "TEAM-2"}) {
+		t.Fatalf("started %v", res.Started)
+	}
+	if a := jf.Assignee("TEAM-1"); a == nil || a.Email != "robot@example.com" {
+		t.Errorf("assignee of TEAM-1 = %+v", a)
+	}
+	var assigns []string
+	for _, c := range jf.Calls {
+		if strings.HasPrefix(c, "jira workitem assign") {
+			assigns = append(assigns, c)
+		}
+	}
+	if want := []string{"jira workitem assign --key TEAM-1 --assignee @me --yes"}; !reflect.DeepEqual(assigns, want) {
+		t.Errorf("assign calls = %v", assigns)
+	}
+
+	// Jira has one assignee: taking other users' work items replaces it.
+	jf = jiratest.New(other)
+	w = newWorker(t, "jira: {project: TEAM, assignee: {skip_others: false}}\n", nil, jf, &fakeDispatcher{})
+	if res, _ := w.Tick(context.Background()); !reflect.DeepEqual(res.Started, []string{"TEAM-3"}) {
+		t.Fatalf("started %v", res.Started)
+	}
+	if a := jf.Assignee("TEAM-3"); a == nil || a.Name != "Robot" {
+		t.Errorf("assignee = %+v", a)
 	}
 }

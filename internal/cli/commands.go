@@ -156,6 +156,16 @@ func validateSource(out io.Writer, e *env, src *worker.Source) error {
 	if src.Settings.Concurrency > 0 {
 		fmt.Fprintf(out, "sessions:    at most %d\n", src.Settings.Concurrency)
 	}
+	var uses []string
+	if src.Settings.Assign {
+		uses = append(uses, "assigned to the work items it starts")
+	}
+	if src.Settings.SkipOthers {
+		uses = append(uses, "work items assigned to other users are left alone")
+	}
+	if len(uses) > 0 {
+		fmt.Fprintf(out, "assignee:    %s (%s)\n", src.Tracker.Me(), strings.Join(uses, "; "))
+	}
 	fmt.Fprintln(out, "prompt:      ok")
 	d, err := newDispatcher(e.cfg, src.Settings.Dispatcher)
 	if err != nil {
@@ -200,6 +210,7 @@ func newStatusCmd(g *globals) *cobra.Command {
 			}
 			var ready [][]tracker.Item
 			var pinned []string             // ready items waiting for another worker
+			var assigned []string           // ready items of other users
 			var blocked []string            // ready items waiting for their blockers
 			statusOf := map[string]string{} // item id -> status
 			counted := map[string]bool{}    // trackers whose status counts are shown
@@ -247,6 +258,12 @@ func newStatusCmd(g *globals) *cobra.Command {
 					startable = append(startable, it)
 				}
 				ready = append(ready, startable)
+				for _, it := range w.AssignedElsewhere(src, items) {
+					if !listed[it.ID] {
+						listed[it.ID] = true
+						assigned = append(assigned, fmt.Sprintf("  %s  %s  (assigned to %s)", it.Ref, it.Title, tracker.Names(it.Assignees)))
+					}
+				}
 				readyName := src.Tracker.Statuses().Names[config.RoleReady]
 				for _, it := range items {
 					if other := w.PinnedTo(it); other != "" && it.Open() && it.Status == readyName && !listed[it.ID] {
@@ -286,6 +303,9 @@ func newStatusCmd(g *globals) *cobra.Command {
 			}
 			if len(pinned) > 0 {
 				fmt.Fprintf(out, "\nPinned to other workers: %d\n%s\n", len(pinned), strings.Join(pinned, "\n"))
+			}
+			if len(assigned) > 0 {
+				fmt.Fprintf(out, "\nAssigned to other users: %d\n%s\n", len(assigned), strings.Join(assigned, "\n"))
 			}
 			if len(blocked) > 0 {
 				fmt.Fprintf(out, "\nBlocked by unfinished work items: %d\n%s\n", len(blocked), strings.Join(blocked, "\n"))

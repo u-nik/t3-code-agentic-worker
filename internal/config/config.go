@@ -107,6 +107,9 @@ type Config struct {
 	// all trackers; a tracker section can override each of them.
 	Statuses map[string]string `yaml:"statuses"`
 	Filters  Filters           `yaml:"filters"`
+	// Assignee is shared by all trackers too; a tracker or workflow section
+	// can override each of its values.
+	Assignee Assignee `yaml:"assignee"`
 	// Concurrency caps the sessions of all workflows together. Default: 1
 	// without concurrency groups, no overall cap with them.
 	Concurrency int `yaml:"concurrency"`
@@ -143,7 +146,9 @@ type Overrides struct {
 	// Statuses replaces the shared statuses for this tracker.
 	Statuses map[string]string `yaml:"statuses"`
 	// Filters replaces the shared filters for this tracker.
-	Filters      *Filters `yaml:"filters"`
+	Filters *Filters `yaml:"filters"`
+	// Assignee overrides the values of the shared assignee settings it sets.
+	Assignee     Assignee `yaml:"assignee"`
 	Prompt       string   `yaml:"prompt"`
 	ResumePrompt string   `yaml:"resume_prompt"`
 	// Dispatcher is merged on top of the shared dispatcher settings.
@@ -259,10 +264,14 @@ type TrackerSettings struct {
 	Tracker  string
 	Workflow string // "" for the main workflow
 	// Enabled is false if the tracker or the workflow is switched off.
-	Enabled      bool
-	Concurrency  int
-	Statuses     map[string]string
-	Filters      Filters
+	Enabled     bool
+	Concurrency int
+	Statuses    map[string]string
+	Filters     Filters
+	// Assign and SkipOthers are the effective assignee settings (see
+	// Assignee).
+	Assign       bool
+	SkipOthers   bool
 	Prompt       string
 	ResumePrompt string
 	// Dispatcher has the tracker's title default applied.
@@ -337,6 +346,32 @@ type Filters struct {
 	Labels        []string `yaml:"labels"`
 	ExcludeLabels []string `yaml:"exclude_labels"`
 }
+
+// Assignee sets how t3aw uses the assignees of work items. The tracker's
+// user is the user of the GitHub token or the account acli is logged in
+// with. An unset value falls back to the tracker's, then the shared one,
+// then the default.
+type Assignee struct {
+	// Assign makes the tracker's user an assignee of a work item when its
+	// session starts. Default: true.
+	Assign *bool `yaml:"assign"`
+	// SkipOthers leaves a work item alone that is assigned to other users
+	// only. Default: true.
+	SkipOthers *bool `yaml:"skip_others"`
+}
+
+// over applies the values a sets.
+func (a Assignee) over(ts *TrackerSettings) {
+	if a.Assign != nil {
+		ts.Assign = *a.Assign
+	}
+	if a.SkipOthers != nil {
+		ts.SkipOthers = *a.SkipOthers
+	}
+}
+
+// UsesAssignee reports whether the workflow needs the tracker's user.
+func (t TrackerSettings) UsesAssignee() bool { return t.Assign || t.SkipOthers }
 
 // Dispatcher configures how a T3 Code session is started. Type is "" or
 // "cli"; both start sessions with the t3 CLI, but only "cli" is an explicit
@@ -656,10 +691,13 @@ func (c *Config) resolve(name string, o *Overrides) (TrackerSettings, error) {
 		Enabled:      true,
 		Statuses:     c.Statuses,
 		Filters:      c.Filters,
+		Assign:       true,
+		SkipOthers:   true,
 		Prompt:       firstNonBlank(c.Prompt, DefaultPrompts[name]),
 		ResumePrompt: firstNonBlank(c.ResumePrompt, DefaultResumePrompts[name]),
 		Dispatcher:   c.Dispatcher,
 	}
+	c.Assignee.over(&shared)
 	if name != TrackerGitHub {
 		// Repositories are GitHub's; other trackers keep the label filters.
 		shared.Filters.Repositories = nil
@@ -685,6 +723,7 @@ func (o *Overrides) over(base TrackerSettings) (TrackerSettings, error) {
 	if o.Filters != nil {
 		ts.Filters = *o.Filters
 	}
+	o.Assignee.over(&ts)
 	ts.Prompt = firstNonBlank(o.Prompt, base.Prompt)
 	ts.ResumePrompt = firstNonBlank(o.ResumePrompt, base.ResumePrompt)
 	ts.Dispatcher = base.Dispatcher.clone()

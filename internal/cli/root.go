@@ -203,12 +203,14 @@ func openTracker(ctx context.Context, cfg *config.Config, ts config.TrackerSetti
 		return github.Open(ctx, github.Options{
 			Host: gh.Host, APIURL: gh.APIURL, Owner: gh.Owner, Number: gh.Project,
 			StatusField: gh.StatusField, TokenEnv: gh.TokenEnv, UserAgent: ua, Statuses: ts.Statuses,
+			User: ts.UsesAssignee(),
 		})
 	case config.TrackerJira:
 		j := cfg.Jira
 		return jira.Open(ctx, jira.Options{
 			Project: j.Project, JQL: j.JQL, OrderBy: j.OrderBy, Site: j.Site,
-			Command: j.Command, Timeout: j.Timeout.Duration, Statuses: ts.Statuses, Others: others, Run: jiraRun,
+			Command: j.Command, Timeout: j.Timeout.Duration, Statuses: ts.Statuses, Others: others,
+			User: ts.UsesAssignee(), Run: jiraRun,
 		})
 	}
 	return nil, fmt.Errorf("unknown tracker %q", ts.Tracker)

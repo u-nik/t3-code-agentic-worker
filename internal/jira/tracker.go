@@ -4,6 +4,7 @@ package jira
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os/exec"
 	"sort"
@@ -40,6 +41,9 @@ type Options struct {
 	// They are polled too, so that a work item in one of them stays on the
 	// board and keeps its earlier session.
 	Others []string
+	// User finds out the account acli is logged in with (Tracker.Me), to
+	// assign work items to it and to recognize the ones assigned to it.
+	User bool
 	// Run replaces the command runner (tests).
 	Run RunFunc
 }
@@ -53,6 +57,7 @@ type Tracker struct {
 	orderBy   string
 	statuses  prompt.Statuses
 	canonical map[string]string // lower-case status name -> configured name
+	me        tracker.User
 }
 
 var _ tracker.Tracker = (*Tracker)(nil)
@@ -79,12 +84,28 @@ func Open(ctx context.Context, o Options) (*Tracker, error) {
 	}
 	a := &ACLI{Command: command, Timeout: o.Timeout, Run: o.Run}
 	t := &Tracker{acli: a, site: NormalizeSite(o.Site), jql: strings.TrimSpace(o.JQL), orderBy: strings.TrimSpace(o.OrderBy)}
-	if t.site == "" {
-		site, err := a.Site(ctx)
+	if t.site == "" || o.User {
+		acc, err := a.Account(ctx)
 		if err != nil {
+			if t.site == "" {
+				err = fmt.Errorf("%w, or set jira.site", err)
+			}
 			return nil, err
 		}
-		t.site = site
+		if t.site == "" {
+			if acc.Site == "" {
+				return nil, errors.New("acli jira auth status: no site in the output; set jira.site")
+			}
+			t.site = acc.Site
+		}
+		if o.User {
+			// auth status shows no account id; assignees are matched by the
+			// email address of the login.
+			if acc.Email == "" {
+				return nil, errors.New("acli jira auth status: no email address in the output; t3aw needs it to recognize the work items assigned to you (or set assignee.assign and assignee.skip_others to false)")
+			}
+			t.me = tracker.User{ID: strings.ToLower(acc.Email), Name: acc.Email}
+		}
 	}
 	p, err := a.Project(ctx, strings.ToUpper(strings.TrimSpace(o.Project)))
 	if err != nil {
@@ -238,15 +259,16 @@ func (t *Tracker) item(is *Issue) tracker.Item {
 		id = is.Key
 	}
 	return tracker.Item{
-		ID:     idPrefix + id,
-		Ref:    is.Key,
-		Number: keyNumber(is.Key),
-		Title:  is.Fields.Summary,
-		URL:    "https://" + t.site + "/browse/" + is.Key,
-		Status: status,
-		Closed: is.Done(),
-		Labels: is.Fields.Labels,
-		Raw:    is,
+		ID:        idPrefix + id,
+		Ref:       is.Key,
+		Number:    keyNumber(is.Key),
+		Title:     is.Fields.Summary,
+		URL:       "https://" + t.site + "/browse/" + is.Key,
+		Status:    status,
+		Closed:    is.Done(),
+		Labels:    is.Fields.Labels,
+		Assignees: is.Fields.Assignee.users(),
+		Raw:       is,
 	}
 }
 
@@ -296,6 +318,25 @@ func (t *Tracker) RemoveLabel(ctx context.Context, it tracker.Item, name string)
 // blocked by" that are not in a status of the "done" category.
 func (t *Tracker) BlockedBy(ctx context.Context, it tracker.Item) ([]string, error) {
 	return t.acli.Blockers(ctx, it.Ref)
+}
+
+// Me implements tracker.Tracker: the account acli is logged in with,
+// identified by its email address.
+func (t *Tracker) Me() tracker.User { return t.me }
+
+// Assignees implements tracker.Tracker.
+func (t *Tracker) Assignees(ctx context.Context, it tracker.Item) ([]tracker.User, error) {
+	u, err := t.acli.Assignee(ctx, it.Ref)
+	if err != nil {
+		return nil, err
+	}
+	return u.users(), nil
+}
+
+// Assign implements tracker.Tracker: the work item's assignee becomes the
+// account acli is logged in with.
+func (t *Tracker) Assign(ctx context.Context, it tracker.Item) error {
+	return t.acli.AssignMe(ctx, it.Ref)
 }
 
 // ProjectData implements tracker.Tracker.

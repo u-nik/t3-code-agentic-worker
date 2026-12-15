@@ -17,6 +17,12 @@ filters:
   labels: []                # work items must have all of these labels
   exclude_labels: []        # work items with any of these labels are skipped
 
+# The assignee shows whose worker took a work item. t3aw's user is the user of
+# the GitHub token or the account acli is logged in with.
+assignee:
+  assign: true              # assign t3aw's user when a session starts (Jira: replaces the assignee)
+  skip_others: true         # leave work items alone that are assigned to other users only
+
 # Maximum number of sessions running at the same time. With several trackers
 # the slots are shared: trackers with ready work items take turns.
 concurrency: 2
