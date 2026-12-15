@@ -44,6 +44,17 @@ func (s *Source) Name() string {
 	return s.Tracker.Name()
 }
 
+// Others returns the assignees that keep the source from starting a work
+// item: all of them if the source leaves work items of other users alone
+// (assignee.skip_others) and the tracker's user is not among them;
+// otherwise none.
+func (s *Source) Others(assignees []tracker.User) []tracker.User {
+	if !s.Settings.SkipOthers || slices.ContainsFunc(assignees, s.Tracker.Me().Is) {
+		return nil
+	}
+	return assignees
+}
+
 // Worker runs the poll loop.
 type Worker struct {
 	// Config holds the shared settings: concurrency, poll interval, stale_after.
@@ -418,6 +429,11 @@ func (w *Worker) startNext(ctx context.Context, q *queue, res *TickResult) (bool
 				w.Log.Info("another worker took the issue", "issue", it.Ref, "worker", pinned.worker)
 				continue
 			}
+			var assigned *assignedError
+			if errors.As(err, &assigned) {
+				w.Log.Info("the issue was assigned to another user; leaving it alone", "issue", it.Ref, "assignees", tracker.Names(assigned.users))
+				continue
+			}
 			res.Failed = append(res.Failed, it.Ref)
 			if dispatch.IsConfigError(err) {
 				return false, fmt.Errorf("could not start a session for %s, stopping: %w", it.Ref, err)
@@ -512,30 +528,46 @@ func (w *Worker) sourceFree(src *Source) int {
 }
 
 // Candidates returns the open items of a source in the ready status that
-// pass the filters, in priority order.
+// pass the filters and are not assigned to other users, in priority order.
 func (w *Worker) Candidates(src *Source, items []tracker.Item) []tracker.Item {
-	readyName := src.Tracker.Statuses().Names[config.RoleReady]
-	f := src.Settings.Filters
 	var out []tracker.Item
 	for _, it := range items {
-		if !it.Open() || it.Status != readyName {
-			continue
+		if w.eligible(src, it) && len(src.Others(it.Assignees)) == 0 {
+			out = append(out, it)
 		}
-		if w.State.Has(it.ID) || w.PinnedTo(it) != "" {
-			continue
-		}
-		if r, ok := w.backoff[it.ID]; ok && w.now().Before(r.until) {
-			continue
-		}
-		if len(f.Repositories) > 0 && !containsFold(f.Repositories, it.Repository) {
-			continue
-		}
-		if !hasAll(it, f.Labels) || hasAny(it, f.ExcludeLabels) {
-			continue
-		}
-		out = append(out, it)
 	}
 	return out
+}
+
+// AssignedElsewhere returns the items that would be candidates of a source
+// if they were not assigned to other users.
+func (w *Worker) AssignedElsewhere(src *Source, items []tracker.Item) []tracker.Item {
+	var out []tracker.Item
+	for _, it := range items {
+		if w.eligible(src, it) && len(src.Others(it.Assignees)) > 0 {
+			out = append(out, it)
+		}
+	}
+	return out
+}
+
+// eligible reports whether an item is open, in the ready status, not taken
+// by this or another worker, not waiting for a retry and passes the filters.
+func (w *Worker) eligible(src *Source, it tracker.Item) bool {
+	f := src.Settings.Filters
+	if !it.Open() || it.Status != src.Tracker.Statuses().Names[config.RoleReady] {
+		return false
+	}
+	if w.State.Has(it.ID) || w.PinnedTo(it) != "" {
+		return false
+	}
+	if r, ok := w.backoff[it.ID]; ok && w.now().Before(r.until) {
+		return false
+	}
+	if len(f.Repositories) > 0 && !containsFold(f.Repositories, it.Repository) {
+		return false
+	}
+	return hasAll(it, f.Labels) && !hasAny(it, f.ExcludeLabels)
 }
 
 // recordFailure schedules the next attempt for an item whose start failed:
@@ -724,8 +756,21 @@ func renderBranch(src *Source, data prompt.Data) (string, error) {
 
 // start claims an item (status -> in_progress), then dispatches a session:
 // a new one, or the item's previous session continues. If dispatching fails,
-// the status is reverted to ready.
+// the status is reverted to ready. Once the session runs, the tracker's user
+// is assigned. An item assigned to other users meanwhile fails with an
+// *assignedError.
 func (w *Worker) start(ctx context.Context, src *Source, it tracker.Item) error {
+	assignees := it.Assignees
+	if src.Settings.SkipOthers {
+		// Someone may have assigned it since the poll.
+		var err error
+		if assignees, err = src.Tracker.Assignees(ctx, it); err != nil {
+			return fmt.Errorf("loading assignees: %w", err)
+		}
+		if others := src.Others(assignees); len(others) > 0 {
+			return &assignedError{others}
+		}
+	}
 	req, err := w.Request(ctx, src, it)
 	if err != nil {
 		return err
@@ -784,6 +829,9 @@ func (w *Worker) start(ctx context.Context, src *Source, it tracker.Item) error 
 	if sess.Note != "" {
 		attrs = append(attrs, "note", sess.Note)
 	}
+	if src.Settings.Assign && w.assign(ctx, src, it, assignees) {
+		attrs = append(attrs, "assigned_to", src.Tracker.Me().String())
+	}
 	msg := "session started"
 	if sess.Resumed {
 		msg = "session resumed"
@@ -792,10 +840,38 @@ func (w *Worker) start(ctx context.Context, src *Source, it tracker.Item) error 
 	return nil
 }
 
+// assign makes the tracker's user an assignee of an item whose session
+// started, unless it is one of the item's assignees already. It reports
+// whether it assigned the user. A failure is logged only: the session runs.
+func (w *Worker) assign(ctx context.Context, src *Source, it tracker.Item, assignees []tracker.User) bool {
+	me := src.Tracker.Me()
+	if slices.ContainsFunc(assignees, me.Is) {
+		return false
+	}
+	err := src.Tracker.Assign(ctx, it)
+	if err == nil {
+		// GitHub may skip a user who cannot be assigned, and acli does not
+		// report every refusal (see jira.ACLI.Transition); read it back.
+		if assignees, err = src.Tracker.Assignees(ctx, it); err == nil && !slices.ContainsFunc(assignees, me.Is) {
+			err = errors.New("the tracker did not take the assignment; can the user be assigned to it?")
+		}
+	}
+	if err != nil {
+		w.Log.Warn("could not assign the issue; the session runs anyway", "issue", it.Ref, "user", me.String(), "err", err)
+		return false
+	}
+	return true
+}
+
 // pinnedError means that the item is pinned to another worker.
 type pinnedError struct{ worker string }
 
 func (e *pinnedError) Error() string { return "pinned to worker " + e.worker }
+
+// assignedError means that the item is assigned to other users.
+type assignedError struct{ users []tracker.User }
+
+func (e *assignedError) Error() string { return "assigned to " + tracker.Names(e.users) }
 
 // pins returns the worker ids in the pin labels among labels.
 func pins(labels []string) []string {

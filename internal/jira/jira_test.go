@@ -12,6 +12,7 @@ import (
 	"github.com/u-nik/t3-code-agentic-worker/internal/config"
 	"github.com/u-nik/t3-code-agentic-worker/internal/jira/jiratest"
 	"github.com/u-nik/t3-code-agentic-worker/internal/prompt"
+	"github.com/u-nik/t3-code-agentic-worker/internal/tracker"
 )
 
 var roles = map[string]string{"ready": "Ready", "in_progress": "In Progress", "question": "needs info", "review": "In Review", "failed": "Blocked"}
@@ -285,6 +286,55 @@ func TestTrackerBlockedBy(t *testing.T) {
 	f.SetStatus("TEAM-3", "Done")
 	if got, _ := tr.BlockedBy(context.Background(), items[0]); got != nil {
 		t.Errorf("blocker done: blocked by %v", got)
+	}
+}
+
+func TestAssignees(t *testing.T) {
+	f := fake()
+	f.Issues[0].Assignee = &jiratest.User{Name: "Amy", Email: "Amy@Example.com"}
+	f.Issues[2].Assignee = &jiratest.User{Name: "Bob"} // email address hidden
+
+	// Without User, acli's login is only asked for the site.
+	if me := open(t, f, Options{}).Me(); me.ID != "" {
+		t.Errorf("me = %+v", me)
+	}
+	tr := open(t, f, Options{User: true, Site: "acme.atlassian.net"})
+	if me := tr.Me(); me != (tracker.User{ID: "robot@example.com", Name: "robot@example.com"}) {
+		t.Errorf("me = %+v", me)
+	}
+	items, err := tr.Items(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := items[0].Assignees; len(got) != 1 || got[0] != (tracker.User{ID: "amy@example.com", Name: "Amy"}) {
+		t.Errorf("assignees of TEAM-1 = %+v", got)
+	}
+	if got := items[1].Assignees; len(got) != 1 || got[0].ID != "" || got[0].Is(tracker.User{}) || got[0].String() != "Bob" {
+		t.Errorf("assignees of TEAM-3 = %+v", got)
+	}
+	if err := tr.Assign(context.Background(), items[0]); err != nil {
+		t.Fatal(err)
+	}
+	got, err := tr.Assignees(context.Background(), items[0])
+	if err != nil || len(got) != 1 || !got[0].Is(tr.Me()) || got[0].Name != "Robot" {
+		t.Errorf("assignees after Assign = %+v, %v", got, err)
+	}
+	if last := f.Calls[len(f.Calls)-2]; last != "jira workitem assign --key TEAM-1 --assignee @me --yes" {
+		t.Errorf("assign call = %q", last)
+	}
+	f.SetAssignee("TEAM-1", nil)
+	if got, err := tr.Assignees(context.Background(), items[0]); err != nil || got != nil {
+		t.Errorf("unassigned: %+v, %v", got, err)
+	}
+
+	// acli shows no email address: Me cannot be known.
+	f = fake()
+	f.Me.Email = ""
+	if _, err := Open(context.Background(), Options{Project: "TEAM", Run: f.Run, Statuses: roles, User: true}); err == nil || !strings.Contains(err.Error(), "no email address") {
+		t.Fatalf("got %v", err)
+	}
+	if _, err := Open(context.Background(), Options{Project: "TEAM", Run: f.Run, Statuses: roles}); err != nil {
+		t.Fatalf("without User the email address is not needed: %v", err)
 	}
 }
 

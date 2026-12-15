@@ -7,6 +7,7 @@ import (
 
 	"github.com/u-nik/t3-code-agentic-worker/internal/config"
 	"github.com/u-nik/t3-code-agentic-worker/internal/prompt"
+	"github.com/u-nik/t3-code-agentic-worker/internal/tracker"
 )
 
 func fixtureProject() *Project {
@@ -47,6 +48,16 @@ func (b *fakeBoard) RemoveLabel(_ context.Context, is *Issue, name string) error
 }
 func (b *fakeBoard) Blockers(_ context.Context, id string) ([]string, error) {
 	return []string{"blockers of " + id}, nil
+}
+func (b *fakeBoard) Viewer(context.Context) (Viewer, error) {
+	return Viewer{ID: "U_robot", Login: "Robot"}, nil
+}
+func (b *fakeBoard) IssueAssignees(_ context.Context, id string) ([]string, error) {
+	return []string{"amy", "assignee of " + id}, nil
+}
+func (b *fakeBoard) AddAssignee(_ context.Context, id, user string) error {
+	b.sets = append(b.sets, id+"@"+user)
+	return nil
 }
 
 func TestResolveStatusesUnknown(t *testing.T) {
@@ -94,6 +105,42 @@ func TestTrackerItemsAndStatus(t *testing.T) {
 	data := tr.IssueData(items[0], "b")
 	if data["item_id"] != "i1" || data["node_id"] != "I1" || data["ref"] != "acme/app#1" || data["slug"] != "one" {
 		t.Errorf("issue data = %v", data)
+	}
+}
+
+func TestTrackerAssignees(t *testing.T) {
+	board := &fakeBoard{items: []Item{
+		{ID: "i1", Status: "Ready", Issue: &Issue{NodeID: "I1", Number: 1, State: "OPEN", Repository: "acme/app", Assignees: []string{"amy"}}},
+	}}
+	tr, err := NewTracker(board, fixtureProject(), roles)
+	if err != nil {
+		t.Fatal(err)
+	}
+	items, _ := tr.Items(context.Background())
+	if a := items[0].Assignees; len(a) != 1 || !a[0].Is(tracker.User{ID: "AMY"}) || a[0].String() != "amy" {
+		t.Errorf("assignees = %+v", a)
+	}
+	if me := tr.Me(); me.ID != "" {
+		t.Errorf("me before LoadUser = %+v", me)
+	}
+	if err := tr.Assign(context.Background(), items[0]); err == nil {
+		t.Error("assigning without the token's user must fail")
+	}
+	if err := tr.LoadUser(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if me := tr.Me(); me != (tracker.User{ID: "Robot", Name: "Robot"}) {
+		t.Errorf("me = %+v", me)
+	}
+	if err := tr.Assign(context.Background(), items[0]); err != nil {
+		t.Fatal(err)
+	}
+	if len(board.sets) != 1 || board.sets[0] != "I1@U_robot" {
+		t.Errorf("sets = %v", board.sets)
+	}
+	got, err := tr.Assignees(context.Background(), items[0])
+	if err != nil || tracker.Names(got) != "amy, assignee of I1" {
+		t.Errorf("assignees = %v, %v", got, err)
 	}
 }
 

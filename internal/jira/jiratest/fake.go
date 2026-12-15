@@ -22,7 +22,7 @@ type Issue struct {
 	Summary  string
 	Status   string
 	Labels   []string
-	Assignee string
+	Assignee *User
 	Reporter string
 	// Description is any JSON value: an ADF document or a string.
 	Description any
@@ -31,10 +31,20 @@ type Issue struct {
 	BlockedBy []string
 }
 
+// User is an Atlassian account.
+type User struct {
+	Name string
+	// Email is the account's email address; empty if Jira hides it.
+	Email string
+}
+
 // Fake is an in-memory Jira behind a fake acli.
 type Fake struct {
-	mu          sync.Mutex
-	Site        string
+	mu   sync.Mutex
+	Site string
+	// Me is the account acli is logged in with. Without an email address,
+	// `acli jira auth status` shows none.
+	Me          User
 	ProjectKey  string
 	ProjectName string
 	// Statuses are the status names Jira knows; Done are the ones in the
@@ -57,6 +67,7 @@ type Fake struct {
 func New(issues ...*Issue) *Fake {
 	return &Fake{
 		Site:        "acme.atlassian.net",
+		Me:          User{Name: "Robot", Email: "robot@example.com"},
 		ProjectKey:  "TEAM",
 		ProjectName: "Team",
 		Statuses:    []string{"To Do", "Ready", "In Progress", "Needs Info", "In Review", "Blocked", "Done"},
@@ -132,7 +143,11 @@ func (f *Fake) Run(_ context.Context, _ string, args ...string) ([]byte, error) 
 		if f.LoggedOut {
 			return nil, errors.New("exit status 1: not logged in")
 		}
-		return []byte("✓ Authenticated\n  Site: " + f.Site + "\n  Authentication Type: oauth\n"), nil
+		email := ""
+		if f.Me.Email != "" {
+			email = "  Email: " + f.Me.Email + "\n"
+		}
+		return []byte("✓ Authenticated\n  Site: " + f.Site + "\n" + email + "  Authentication Type: oauth\n"), nil
 	case "jira project view":
 		if !strings.EqualFold(flagValue(args, "--key"), f.ProjectKey) {
 			return nil, errors.New("exit status 1: Es konnte kein Projekt mit Schlüssel gefunden werden")
@@ -146,6 +161,8 @@ func (f *Fake) Run(_ context.Context, _ string, args ...string) ([]byte, error) 
 		return f.transition(args)
 	case "jira workitem edit":
 		return f.edit(args)
+	case "jira workitem assign":
+		return f.assign(args)
 	}
 	return nil, fmt.Errorf("exit status 1: fake acli: unexpected command %q", strings.Join(args, " "))
 }
@@ -263,6 +280,52 @@ func (f *Fake) edit(args []string) ([]byte, error) {
 	return nil, errors.New("exit status 1: Die Vorgänge existieren nicht oder sie haben keine Berechtigung sie zu sehen")
 }
 
+// Assignee returns the assignee of a work item, nil if it has none.
+func (f *Fake) Assignee(key string) *User {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, is := range f.Issues {
+		if is.Key == key && is.Assignee != nil {
+			u := *is.Assignee
+			return &u
+		}
+	}
+	return nil
+}
+
+// SetAssignee assigns a work item to a user, nil for nobody, as a human
+// would.
+func (f *Fake) SetAssignee(key string, u *User) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for _, is := range f.Issues {
+		if is.Key == key {
+			is.Assignee = u
+		}
+	}
+}
+
+// assign supports --assignee @me and --remove-assignee.
+func (f *Fake) assign(args []string) ([]byte, error) {
+	key := flagValue(args, "--key")
+	for _, is := range f.Issues {
+		if is.Key != key {
+			continue
+		}
+		switch {
+		case slices.Contains(args, "--remove-assignee"):
+			is.Assignee = nil
+		case flagValue(args, "--assignee") == "@me":
+			me := f.Me
+			is.Assignee = &me
+		default:
+			return nil, fmt.Errorf("exit status 1: fake acli: unsupported assignee in %q", strings.Join(args, " "))
+		}
+		return []byte("✓ Work item " + key + " assigned\n"), nil
+	}
+	return nil, errors.New("exit status 1: Die Vorgänge existieren nicht oder sie haben keine Berechtigung sie zu sehen")
+}
+
 func (f *Fake) canonical(status string) string {
 	for _, s := range f.Statuses {
 		if strings.EqualFold(s, status) {
@@ -311,8 +374,12 @@ func (f *Fake) issueJSON(is *Issue, withDescription bool) map[string]any {
 		"issuetype": map[string]any{"name": "Story"},
 		"priority":  map[string]any{"name": "Medium"},
 	}
-	if is.Assignee != "" {
-		fields["assignee"] = map[string]any{"displayName": is.Assignee}
+	if a := is.Assignee; a != nil {
+		u := map[string]any{"accountId": "id-" + strings.ToLower(strings.ReplaceAll(a.Name, " ", "-")), "displayName": a.Name}
+		if a.Email != "" {
+			u["emailAddress"] = a.Email
+		}
+		fields["assignee"] = u
 	}
 	if is.Reporter != "" {
 		fields["reporter"] = map[string]any{"displayName": is.Reporter}

@@ -495,3 +495,66 @@ func (c *Client) RemoveLabel(ctx context.Context, is *Issue, name string) error 
 	}
 	return c.Do(ctx, removeLabelsMutation, map[string]any{"id": is.NodeID, "labels": []string{id}}, nil)
 }
+
+// Viewer is the user of the token.
+type Viewer struct {
+	ID    string // node id
+	Login string
+}
+
+const viewerQuery = `query { viewer { id login } }`
+
+// Viewer loads the user of the token.
+func (c *Client) Viewer(ctx context.Context) (Viewer, error) {
+	var data struct {
+		Viewer *struct {
+			ID    string `json:"id"`
+			Login string `json:"login"`
+		} `json:"viewer"`
+	}
+	if err := c.Do(ctx, viewerQuery, nil, &data); err != nil {
+		return Viewer{}, err
+	}
+	if data.Viewer == nil || data.Viewer.ID == "" || data.Viewer.Login == "" {
+		return Viewer{}, fmt.Errorf("github graphql: no user for the token")
+	}
+	return Viewer{ID: data.Viewer.ID, Login: data.Viewer.Login}, nil
+}
+
+// An issue has at most 10 assignees; the query asks for more to tell it
+// apart from the items query in tests.
+const issueAssigneesQuery = `query($id: ID!) { node(id: $id) { ... on Issue { assignees(first: 100) { nodes { login } } } } }`
+
+// IssueAssignees loads the logins of an issue's assignees.
+func (c *Client) IssueAssignees(ctx context.Context, issueNodeID string) ([]string, error) {
+	var data struct {
+		Node *struct {
+			Assignees struct {
+				Nodes []struct {
+					Login string `json:"login"`
+				} `json:"nodes"`
+			} `json:"assignees"`
+		} `json:"node"`
+	}
+	if err := c.Do(ctx, issueAssigneesQuery, map[string]any{"id": issueNodeID}, &data); err != nil {
+		return nil, err
+	}
+	if data.Node == nil {
+		return nil, fmt.Errorf("issue %s not found", issueNodeID)
+	}
+	logins := []string{}
+	for _, a := range data.Node.Assignees.Nodes {
+		logins = append(logins, a.Login)
+	}
+	return logins, nil
+}
+
+const addAssigneesMutation = `
+mutation($id: ID!, $users: [ID!]!) {
+  addAssigneesToAssignable(input: {assignableId: $id, assigneeIds: $users}) { clientMutationId }
+}`
+
+// AddAssignee adds a user (node id) to the assignees of an issue.
+func (c *Client) AddAssignee(ctx context.Context, issueNodeID, userID string) error {
+	return c.Do(ctx, addAssigneesMutation, map[string]any{"id": issueNodeID, "users": []string{userID}}, nil)
+}

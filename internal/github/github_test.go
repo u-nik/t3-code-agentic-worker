@@ -155,6 +155,43 @@ func TestSetStatusAndBody(t *testing.T) {
 	}
 }
 
+func TestViewerAndAssignees(t *testing.T) {
+	c := server(t, func(q gql) string {
+		switch {
+		case strings.Contains(q.Query, "viewer"):
+			return `{"data":{"viewer":{"id":"U_1","login":"robot"}}}`
+		case strings.Contains(q.Query, "addAssigneesToAssignable"):
+			if q.Variables["id"] != "I1" || len(q.Variables["users"].([]any)) != 1 || q.Variables["users"].([]any)[0] != "U_1" {
+				t.Errorf("vars = %v", q.Variables)
+			}
+			return `{"data":{"addAssigneesToAssignable":{"clientMutationId":null}}}`
+		}
+		if q.Variables["id"] != "I1" {
+			t.Errorf("vars = %v", q.Variables)
+		}
+		return `{"data":{"node":{"assignees":{"nodes":[{"login":"amy"},{"login":"robot"}]}}}}`
+	})
+	v, err := c.Viewer(context.Background())
+	if err != nil || v != (Viewer{ID: "U_1", Login: "robot"}) {
+		t.Fatalf("viewer = %+v, %v", v, err)
+	}
+	logins, err := c.IssueAssignees(context.Background(), "I1")
+	if err != nil || strings.Join(logins, ",") != "amy,robot" {
+		t.Fatalf("assignees = %v, %v", logins, err)
+	}
+	if err := c.AddAssignee(context.Background(), "I1", "U_1"); err != nil {
+		t.Fatal(err)
+	}
+
+	// An installation token of a GitHub App has no user.
+	c = server(t, func(gql) string {
+		return `{"data":{"viewer":null},"errors":[{"type":"FORBIDDEN","message":"Resource not accessible by integration"}]}`
+	})
+	if _, err := c.Viewer(context.Background()); err == nil || !strings.Contains(err.Error(), "not accessible") {
+		t.Fatalf("got %v", err)
+	}
+}
+
 func TestBlockers(t *testing.T) {
 	cases := []struct {
 		name, response string

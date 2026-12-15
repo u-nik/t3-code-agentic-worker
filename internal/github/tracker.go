@@ -25,6 +25,9 @@ type Options struct {
 	UserAgent   string
 	// Statuses maps status roles to option names of the status field.
 	Statuses map[string]string
+	// User loads the user of the token (Tracker.Me), to assign work items
+	// to it and to recognize the ones assigned to it.
+	User bool
 }
 
 // Board is the part of the GraphQL client the tracker uses.
@@ -36,6 +39,9 @@ type Board interface {
 	AddLabel(ctx context.Context, is *Issue, name string) error
 	RemoveLabel(ctx context.Context, is *Issue, name string) error
 	Blockers(ctx context.Context, issueNodeID string) ([]string, error)
+	Viewer(ctx context.Context) (Viewer, error)
+	IssueAssignees(ctx context.Context, issueNodeID string) ([]string, error)
+	AddAssignee(ctx context.Context, issueNodeID, userID string) error
 }
 
 // Tracker is the GitHub Projects (v2) plugin. It implements tracker.Tracker.
@@ -43,6 +49,7 @@ type Tracker struct {
 	board    Board
 	project  *Project
 	statuses prompt.Statuses
+	viewer   Viewer // zero until LoadUser
 }
 
 var _ tracker.Tracker = (*Tracker)(nil)
@@ -58,7 +65,26 @@ func Open(ctx context.Context, o Options) (*Tracker, error) {
 	if err != nil {
 		return nil, err
 	}
-	return NewTracker(client, p, o.Statuses)
+	t, err := NewTracker(client, p, o.Statuses)
+	if err != nil {
+		return nil, err
+	}
+	if o.User {
+		if err := t.LoadUser(ctx); err != nil {
+			return nil, err
+		}
+	}
+	return t, nil
+}
+
+// LoadUser loads the user of the token, which Me returns.
+func (t *Tracker) LoadUser(ctx context.Context) error {
+	v, err := t.board.Viewer(ctx)
+	if err != nil {
+		return fmt.Errorf("loading the token's user (t3aw assigns work items to it; set assignee.assign and assignee.skip_others to false to do without): %w", err)
+	}
+	t.viewer = v
+	return nil
 }
 
 // NewTracker creates a tracker for a loaded project.
@@ -155,8 +181,17 @@ func toTrackerItem(it Item) tracker.Item {
 		Removed:    it.Archived,
 		Repository: is.Repository,
 		Labels:     is.Labels,
+		Assignees:  users(is.Assignees),
 		Raw:        is,
 	}
+}
+
+func users(logins []string) []tracker.User {
+	var out []tracker.User
+	for _, l := range logins {
+		out = append(out, tracker.User{ID: l, Name: l})
+	}
+	return out
 }
 
 func issueOf(it tracker.Item) (*Issue, error) {
@@ -220,6 +255,40 @@ func (t *Tracker) BlockedBy(ctx context.Context, it tracker.Item) ([]string, err
 		return nil, err
 	}
 	return t.board.Blockers(ctx, is.NodeID)
+}
+
+// Me implements tracker.Tracker: the user of the token.
+func (t *Tracker) Me() tracker.User {
+	if t.viewer.Login == "" {
+		return tracker.User{}
+	}
+	return tracker.User{ID: t.viewer.Login, Name: t.viewer.Login}
+}
+
+// Assignees implements tracker.Tracker.
+func (t *Tracker) Assignees(ctx context.Context, it tracker.Item) ([]tracker.User, error) {
+	is, err := issueOf(it)
+	if err != nil {
+		return nil, err
+	}
+	logins, err := t.board.IssueAssignees(ctx, is.NodeID)
+	if err != nil {
+		return nil, err
+	}
+	return users(logins), nil
+}
+
+// Assign implements tracker.Tracker: it adds the token's user to the
+// issue's assignees.
+func (t *Tracker) Assign(ctx context.Context, it tracker.Item) error {
+	if t.viewer.ID == "" {
+		return errors.New("the token's user is not loaded")
+	}
+	is, err := issueOf(it)
+	if err != nil {
+		return err
+	}
+	return t.board.AddAssignee(ctx, is.NodeID, t.viewer.ID)
 }
 
 // ProjectData implements tracker.Tracker.

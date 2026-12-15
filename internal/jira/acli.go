@@ -10,6 +10,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"github.com/u-nik/t3-code-agentic-worker/internal/tracker"
 )
 
 // RunFunc runs a command and returns its standard output. A failing command
@@ -69,6 +71,16 @@ func (l issueLink) blockedBy() bool {
 
 type user struct {
 	DisplayName string `json:"displayName"`
+	// EmailAddress is empty when the user's privacy settings hide it.
+	EmailAddress string `json:"emailAddress"`
+}
+
+// users returns the user as the only element, or none for nil.
+func (u *user) users() []tracker.User {
+	if u == nil {
+		return nil
+	}
+	return []tracker.User{{ID: strings.ToLower(u.EmailAddress), Name: u.DisplayName}}
 }
 
 type named struct {
@@ -124,19 +136,33 @@ func (a *ACLI) acli(ctx context.Context, args ...string) ([]byte, error) {
 	return out, nil
 }
 
-var siteLine = regexp.MustCompile(`(?m)^\s*Site:\s*(\S+)`)
+var (
+	siteLine  = regexp.MustCompile(`(?m)^\s*Site:\s*(\S+)`)
+	emailLine = regexp.MustCompile(`(?m)^\s*Email:\s*(\S+@\S+)`)
+)
 
-// Site returns the Jira site acli is logged in to.
-func (a *ACLI) Site(ctx context.Context) (string, error) {
+// Account is what acli is logged in to. A value missing from the output of
+// `acli jira auth status` is empty.
+type Account struct {
+	Site  string
+	Email string
+}
+
+// Account returns the Jira site acli is logged in to and the email address
+// of its account.
+func (a *ACLI) Account(ctx context.Context) (Account, error) {
 	out, err := a.acli(ctx, "jira", "auth", "status")
 	if err != nil {
-		return "", fmt.Errorf("%w\nhint: log in with `acli jira auth login`, or set jira.site", err)
+		return Account{}, fmt.Errorf("%w\nhint: log in with `acli jira auth login`", err)
 	}
-	m := siteLine.FindSubmatch(out)
-	if m == nil {
-		return "", fmt.Errorf("acli jira auth status: no site in the output; set jira.site: %s", truncate(string(out), 200))
+	var acc Account
+	if m := siteLine.FindSubmatch(out); m != nil {
+		acc.Site = NormalizeSite(string(m[1]))
 	}
-	return NormalizeSite(string(m[1])), nil
+	if m := emailLine.FindSubmatch(out); m != nil {
+		acc.Email = string(m[1])
+	}
+	return acc, nil
 }
 
 // NormalizeSite turns "https://acme.atlassian.net/" into "acme.atlassian.net".
@@ -227,6 +253,26 @@ func (a *ACLI) Blockers(ctx context.Context, key string) ([]string, error) {
 		}
 	}
 	return keys, nil
+}
+
+// Assignee loads the assignee of a work item; nil if it has none.
+func (a *ACLI) Assignee(ctx context.Context, key string) (*user, error) {
+	out, err := a.acli(ctx, "jira", "workitem", "view", key, "--fields", "assignee", "--json")
+	if err != nil {
+		return nil, err
+	}
+	var is Issue
+	if err := json.Unmarshal(jsonPart(out), &is); err != nil || is.Key == "" {
+		return nil, fmt.Errorf("acli jira workitem view: unexpected output: %s", truncate(string(out), 300))
+	}
+	return is.Fields.Assignee, nil
+}
+
+// AssignMe assigns a work item to the account acli is logged in with. Only
+// acli's exit status counts; read the assignee back to be sure.
+func (a *ACLI) AssignMe(ctx context.Context, key string) error {
+	_, err := a.acli(ctx, "jira", "workitem", "assign", "--key", key, "--assignee", "@me", "--yes")
+	return err
 }
 
 // EditLabel adds (flag "--labels") or removes (flag "--remove-labels") a

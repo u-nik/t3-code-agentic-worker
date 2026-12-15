@@ -55,6 +55,51 @@ func TestLoadDefaults(t *testing.T) {
 	if cfg.CLIProject(gh.Dispatcher) != dir {
 		t.Errorf("cli project = %s, want %s", cfg.CLIProject(gh.Dispatcher), dir)
 	}
+	if !gh.Assign || !gh.SkipOthers || !gh.UsesAssignee() {
+		t.Errorf("assignee defaults: assign %v skip_others %v", gh.Assign, gh.SkipOthers)
+	}
+}
+
+func TestAssignee(t *testing.T) {
+	dir := t.TempDir()
+	path := write(t, dir, FileName, minimal+`
+assignee: {skip_others: false}
+jira:
+  project: TEAM
+  assignee: {assign: false}
+  workflows:
+    review:
+      prompt: x
+      statuses: {ready: In Review, in_progress: Reviewing, question: Needs Info}
+      assignee: {skip_others: true}
+`)
+	// The local file sets one value and keeps the other.
+	write(t, dir, LocalFileName, "assignee: {assign: false}\n")
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Assignee.SkipOthers == nil || *cfg.Assignee.SkipOthers || cfg.Assignee.Assign == nil || *cfg.Assignee.Assign {
+		t.Errorf("merged shared settings: %+v", cfg.Assignee)
+	}
+	for name, want := range map[string][2]bool{
+		"github":      {false, false},
+		"jira":        {false, false},
+		"jira/review": {false, true},
+	} {
+		ts, _ := cfg.Tracker(name)
+		if got := [2]bool{ts.Assign, ts.SkipOthers}; got != want {
+			t.Errorf("%s: assign, skip_others = %v, want %v", name, got, want)
+		}
+		if ts.UsesAssignee() != (want[0] || want[1]) {
+			t.Errorf("%s: UsesAssignee = %v", name, ts.UsesAssignee())
+		}
+	}
+
+	path = write(t, dir, FileName, minimal+"assignee: {assign: sometimes}\n")
+	if _, err := Load(path); err == nil || !strings.Contains(err.Error(), "sometimes") {
+		t.Errorf("assignee.assign must be a boolean: %v", err)
+	}
 }
 
 func TestLocalOverride(t *testing.T) {
