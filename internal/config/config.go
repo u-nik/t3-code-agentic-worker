@@ -588,9 +588,10 @@ func (c *Config) Validate() error {
 			if i := slices.IndexFunc(earlier, func(e TrackerSettings) bool { return ws.Enabled && e.Enabled && SameWebhook(ws, e) }); i >= 0 {
 				add("%s.dispatcher.webhook: set url_env or url of its own, %s posts there; every workflow needs its own T3 Code task", key, earlier[i].Name)
 			}
-			if slices.ContainsFunc(earlier, func(e TrackerSettings) bool { return e.Dispatcher.CLI.Title == ws.Dispatcher.CLI.Title }) {
-				// Its own title keeps the CLI from continuing another
-				// workflow's thread when the item's branch exists.
+			// Its own title keeps the CLI from continuing another workflow's
+			// thread when the item's branch exists. The prefix itself may
+			// match another title, hence the loop; it ends as the title grows.
+			for slices.ContainsFunc(earlier, func(e TrackerSettings) bool { return e.Dispatcher.CLI.Title == ws.Dispatcher.CLI.Title }) {
 				ws.Dispatcher.CLI.Title = wf + ": " + ws.Dispatcher.CLI.Title
 			}
 			earlier = append(earlier, ws)

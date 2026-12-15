@@ -354,6 +354,30 @@ github:
 			t.Errorf("%s: title %q, want %q", name, ts.Dispatcher.CLI.Title, want)
 		}
 	}
+
+	// The prefix must not make the title match another one.
+	path = write(t, t.TempDir(), FileName, `
+statuses: {ready: Ready, in_progress: In Progress, question: Needs Info}
+dispatcher: {type: cli, cli: {provider: p, model: m, title: "review: Shared"}}
+github:
+  owner: acme
+  project: 3
+  workflows:
+    a: {prompt: x, dispatcher: {cli: {title: Shared}}}
+    review: {prompt: x, dispatcher: {cli: {title: Shared}}}
+`)
+	if cfg, err = Load(path); err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]string{
+		"github":        "review: Shared",
+		"github/a":      "Shared",
+		"github/review": "review: review: Shared",
+	} {
+		if ts, _ := cfg.Tracker(name); ts.Dispatcher.CLI.Title != want {
+			t.Errorf("%s: title %q, want %q", name, ts.Dispatcher.CLI.Title, want)
+		}
+	}
 }
 
 func TestHostWorkerID(t *testing.T) {
