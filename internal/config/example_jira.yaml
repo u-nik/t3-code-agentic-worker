@@ -20,7 +20,5 @@ jira:
   #   review: In Review
   #   failed: Blocked
   # dispatcher:
-  #   webhook:                 # with several trackers, each needs its own T3 Code task
-  #     url_env: T3AW_JIRA_WEBHOOK_URL
   #   cli:
   #     branch: "feature/{{.issue.key}}-{{.issue.slug}}"

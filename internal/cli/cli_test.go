@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -115,15 +116,58 @@ func (f *fakeGitHub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(map[string]any{"data": data})
 }
 
-func setup(t *testing.T) (dir string, gh *fakeGitHub, hooks *[]map[string]any) {
+// fakeT3 answers the t3 CLI: thread start adds a running thread, thread
+// show reports its status.
+type fakeT3 struct {
+	mu      sync.Mutex
+	threads []fakeThread
+}
+
+type fakeThread struct{ title, prompt, status string }
+
+func (f *fakeT3) run(_ context.Context, stdin, _ string, args ...string) ([]byte, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	switch strings.Join(args[:2], " ") {
+	case "thread start":
+		title := args[slices.Index(args, "--title")+1]
+		f.threads = append(f.threads, fakeThread{title: title, prompt: stdin, status: "running"})
+		return fmt.Appendf(nil, `{"threadId":"th-%d"}`, len(f.threads)), nil
+	case "thread show":
+		var n int
+		_, _ = fmt.Sscanf(args[len(args)-1], "th-%d", &n)
+		return fmt.Appendf(nil, `{"thread":{"status":%q}}`, f.threads[n-1].status), nil
+	}
+	return nil, fmt.Errorf("unexpected t3 call: %v", args)
+}
+
+// started returns the threads started so far.
+func (f *fakeT3) started() []fakeThread {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.threads)
+}
+
+// idle marks the thread with the title as done working.
+func (f *fakeT3) idle(title string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	for i := range f.threads {
+		if f.threads[i].title == title {
+			f.threads[i].status = "idle"
+		}
+	}
+}
+
+func setup(t *testing.T) (dir string, gh *fakeGitHub, t3 *fakeT3) {
 	t.Helper()
-	dir, gh, _, hooks = setupWith(t, config.TrackerGitHub)
-	return dir, gh, hooks
+	dir, gh, _, t3 = setupWith(t, config.TrackerGitHub)
+	return dir, gh, t3
 }
 
 // setupWith writes the example configuration for the trackers, wired to a
-// fake GitHub, a fake acli and a fake T3 Code webhook.
-func setupWith(t *testing.T, trackers ...string) (dir string, gh *fakeGitHub, jf *jiratest.Fake, hooks *[]map[string]any) {
+// fake GitHub, a fake acli and a fake t3 CLI.
+func setupWith(t *testing.T, trackers ...string) (dir string, gh *fakeGitHub, jf *jiratest.Fake, t3 *fakeT3) {
 	t.Helper()
 	gh = &fakeGitHub{status: map[string]string{"i1": "Ready", "i2": "Ready", "i3": "Ready"}, labels: map[string][]string{}}
 	claimDelay = 0
@@ -131,19 +175,18 @@ func setupWith(t *testing.T, trackers ...string) (dir string, gh *fakeGitHub, jf
 	ghSrv := httptest.NewServer(gh)
 	t.Cleanup(ghSrv.Close)
 
-	var mu sync.Mutex
-	hooks = &[]map[string]any{}
-	hookSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		mu.Lock()
-		defer mu.Unlock()
-		var body map[string]any
-		_ = json.NewDecoder(r.Body).Decode(&body)
-		*hooks = append(*hooks, body)
-		w.Header().Set("X-T3-Hook-Outcome", "accepted")
-		w.WriteHeader(http.StatusAccepted)
-		_, _ = w.Write([]byte(`{"deliveryId":"d"}`))
-	}))
-	t.Cleanup(hookSrv.Close)
+	// The t3 launcher only has to exist; t3Run answers in its place.
+	t3 = &fakeT3{}
+	t3Run = t3.run
+	t.Cleanup(func() { t3Run = nil })
+	t3Home := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(t3Home, "bin"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(t3Home, "bin", "t3"), nil, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("T3CODE_HOME", t3Home)
 
 	jf = jiratest.New(
 		&jiratest.Issue{ID: "1", Key: "TEAM-1", Summary: "Jira one", Status: "Ready", Description: "Build it."},
@@ -166,9 +209,8 @@ func setupWith(t *testing.T, trackers ...string) (dir string, gh *fakeGitHub, jf
 		t.Fatal(err)
 	}
 	t.Setenv("GITHUB_TOKEN", "test-token")
-	t.Setenv("T3AW_WEBHOOK_URL", hookSrv.URL+"/api/hooks/h/token")
-	t.Setenv("T3AW_WEBHOOK_SECRET", "")
-	return dir, gh, jf, hooks
+	t.Setenv("T3AW_WEBHOOK_URL", "")
+	return dir, gh, jf, t3
 }
 
 func run(t *testing.T, args ...string) (string, error) {
@@ -182,35 +224,36 @@ func run(t *testing.T, args ...string) (string, error) {
 	return out.String(), err
 }
 
-func TestRunOnceWebhook(t *testing.T) {
-	dir, gh, hooks := setup(t)
+func TestRunOnce(t *testing.T) {
+	dir, gh, t3 := setup(t)
 	cfgPath := filepath.Join(dir, config.FileName)
 
 	out, err := run(t, "run", "--once", "-c", cfgPath)
 	if err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
-	if len(*hooks) != 2 {
-		t.Fatalf("expected 2 webhook calls, got %d\n%s", len(*hooks), out)
+	threads := t3.started()
+	if len(threads) != 2 {
+		t.Fatalf("expected 2 threads, got %d\n%s", len(threads), out)
 	}
 	if gh.status["i1"] != "In Progress" || gh.status["i2"] != "In Progress" || gh.status["i3"] != "Ready" {
 		t.Errorf("statuses = %v", gh.status)
 	}
-	first := (*hooks)[0]
-	if issue := first["issue"].(map[string]any); issue["number"].(float64) != 1 || issue["body"] != "Please do the thing." {
-		t.Errorf("issue payload = %v", issue)
+	if threads[0].title != "#1 Issue i1" {
+		t.Errorf("title = %q", threads[0].title)
 	}
-	if p := first["prompt"].(string); !strings.Contains(p, "acme/app#1") || !strings.Contains(p, "`o-q`") {
+	if p := threads[0].prompt; !strings.Contains(p, "acme/app#1") || !strings.Contains(p, "`o-q`") {
 		t.Errorf("prompt = %s", p)
 	}
 
 	// Agent finished #1: next run starts #3.
 	gh.status["i1"] = "In Review"
+	t3.idle("#1 Issue i1")
 	if out, err := run(t, "run", "--once", "-c", cfgPath); err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
-	if len(*hooks) != 3 || gh.status["i3"] != "In Progress" {
-		t.Fatalf("expected #3 to start, hooks=%d statuses=%v", len(*hooks), gh.status)
+	if n := len(t3.started()); n != 3 || gh.status["i3"] != "In Progress" {
+		t.Fatalf("expected #3 to start, threads=%d statuses=%v", n, gh.status)
 	}
 
 	out, err = run(t, "status", "-c", cfgPath)
@@ -225,7 +268,7 @@ func TestRunOnceWebhook(t *testing.T) {
 }
 
 func TestPinnedToOtherWorker(t *testing.T) {
-	dir, gh, hooks := setup(t)
+	dir, gh, t3 := setup(t)
 	cfgPath := filepath.Join(dir, config.FileName)
 	if err := os.WriteFile(filepath.Join(dir, config.LocalFileName), []byte("worker_id: b\n"), 0o644); err != nil {
 		t.Fatal(err)
@@ -236,8 +279,8 @@ func TestPinnedToOtherWorker(t *testing.T) {
 	if err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
-	if len(*hooks) != 2 || gh.status["i1"] != "Ready" || gh.status["i2"] != "In Progress" || gh.status["i3"] != "In Progress" {
-		t.Fatalf("#1 must wait for worker a: hooks=%d statuses=%v", len(*hooks), gh.status)
+	if n := len(t3.started()); n != 2 || gh.status["i1"] != "Ready" || gh.status["i2"] != "In Progress" || gh.status["i3"] != "In Progress" {
+		t.Fatalf("#1 must wait for worker a: threads=%d statuses=%v", n, gh.status)
 	}
 	if got := gh.labels["I_i2"]; !slices.Equal(got, []string{"t3aw:b"}) {
 		t.Errorf("labels of #2 = %v", got)
@@ -255,7 +298,7 @@ func TestPinnedToOtherWorker(t *testing.T) {
 }
 
 func TestBlockedIssueIsNotStarted(t *testing.T) {
-	dir, gh, hooks := setup(t)
+	dir, gh, t3 := setup(t)
 	cfgPath := filepath.Join(dir, config.FileName)
 	gh.blockedBy = map[string][]int{"I_i1": {9}} // #1 is blocked by the open #9
 
@@ -272,8 +315,8 @@ func TestBlockedIssueIsNotStarted(t *testing.T) {
 	if out, err := run(t, "run", "--once", "-c", cfgPath); err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
-	if len(*hooks) != 2 || gh.status["i1"] != "Ready" || gh.status["i2"] != "In Progress" || gh.status["i3"] != "In Progress" {
-		t.Fatalf("#1 must wait for #9: hooks=%d statuses=%v", len(*hooks), gh.status)
+	if n := len(t3.started()); n != 2 || gh.status["i1"] != "Ready" || gh.status["i2"] != "In Progress" || gh.status["i3"] != "In Progress" {
+		t.Fatalf("#1 must wait for #9: threads=%d statuses=%v", n, gh.status)
 	}
 	if len(gh.labels["I_i1"]) != 0 {
 		t.Errorf("a blocked issue must not be pinned: %v", gh.labels["I_i1"])
@@ -288,17 +331,21 @@ func TestValidateAndPrompt(t *testing.T) {
 	if err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
-	if !strings.Contains(out, "OK") || !strings.Contains(out, "/api/hooks/h/***") || strings.Contains(out, "token") {
+	if !strings.Contains(out, "OK") || !strings.Contains(out, "dispatcher:  cli ") || !strings.Contains(out, "thread start … "+dir) {
 		t.Errorf("validate output:\n%s", out)
 	}
-
-	out, err = run(t, "prompt", "--t3-task", "-c", cfgPath)
-	if err != nil {
-		t.Fatalf("%v\n%s", err, out)
+	t.Setenv("T3AW_WEBHOOK_URL", "http://127.0.0.1:3773/api/hooks/h/token")
+	if _, err := run(t, "validate", "-c", cfgPath); err == nil || !strings.Contains(err.Error(), "webhook dispatcher was removed") {
+		t.Errorf("a leftover webhook URL must stop validate, got %v", err)
 	}
-	if !strings.Contains(out, "{{body.issue.number}}") || !strings.Contains(out, "--id {{body.issue.item_id}}") || !strings.Contains(out, `"Needs Info"`) {
-		t.Errorf("t3 task prompt:\n%s", out)
+	if err := os.WriteFile(filepath.Join(dir, config.LocalFileName), []byte("dispatcher: {type: cli}\n"), 0o644); err != nil {
+		t.Fatal(err)
 	}
+	if out, err := run(t, "validate", "-c", cfgPath); err != nil {
+		t.Errorf("an explicit type: cli must ignore the variable: %v\n%s", err, out)
+	}
+	_ = os.Remove(filepath.Join(dir, config.LocalFileName))
+	t.Setenv("T3AW_WEBHOOK_URL", "")
 
 	out, err = run(t, "prompt", "--issue", "2", "-c", cfgPath)
 	if err != nil {
@@ -314,7 +361,7 @@ func TestValidateAndPrompt(t *testing.T) {
 	if !strings.Contains(out, "acme/app#2 is back in \"Ready\"") {
 		t.Errorf("resume prompt:\n%s", out)
 	}
-	if _, err := run(t, "prompt", "--t3-task", "--resume", "-c", cfgPath); err == nil {
+	if _, err := run(t, "prompt", "--resume", "-c", cfgPath); err == nil {
 		t.Error("--resume without --issue must fail")
 	}
 	if _, err := run(t, "prompt", "-c", cfgPath); err == nil {
@@ -364,22 +411,21 @@ func TestInit(t *testing.T) {
 }
 
 func TestRunOnceJira(t *testing.T) {
-	dir, _, jf, hooks := setupWith(t, config.TrackerJira)
+	dir, _, jf, t3 := setupWith(t, config.TrackerJira)
 	cfgPath := filepath.Join(dir, config.FileName)
 
 	out, err := run(t, "run", "--once", "-c", cfgPath)
 	if err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
-	if len(*hooks) != 2 || jf.Status("TEAM-1") != "In Progress" || jf.Status("TEAM-2") != "In Progress" {
-		t.Fatalf("hooks=%d statuses %s %s\n%s", len(*hooks), jf.Status("TEAM-1"), jf.Status("TEAM-2"), out)
+	threads := t3.started()
+	if len(threads) != 2 || jf.Status("TEAM-1") != "In Progress" || jf.Status("TEAM-2") != "In Progress" {
+		t.Fatalf("threads=%d statuses %s %s\n%s", len(threads), jf.Status("TEAM-1"), jf.Status("TEAM-2"), out)
 	}
-	first := (*hooks)[0]
-	issue := first["issue"].(map[string]any)
-	if first["tracker"] != "jira" || issue["key"] != "TEAM-1" || issue["body"] != "Build it." || first["title"] != "TEAM-1 Jira one" {
-		t.Errorf("payload = %v", first)
+	if threads[0].title != "TEAM-1 Jira one" {
+		t.Errorf("title = %q", threads[0].title)
 	}
-	if p := first["prompt"].(string); !strings.Contains(p, "acli jira workitem transition --key TEAM-1") || strings.Contains(p, "gh project") {
+	if p := threads[0].prompt; !strings.Contains(p, "acli jira workitem transition --key TEAM-1") || strings.Contains(p, "gh project") {
 		t.Errorf("prompt = %s", p)
 	}
 
@@ -394,10 +440,6 @@ func TestRunOnceJira(t *testing.T) {
 		}
 	}
 
-	out, err = run(t, "prompt", "--t3-task", "-c", cfgPath)
-	if err != nil || !strings.Contains(out, "--key {{body.issue.key}}") {
-		t.Errorf("t3 task prompt (%v):\n%s", err, out)
-	}
 	jf.SetStatus("TEAM-1", "Ready")
 	for _, q := range []string{"TEAM-1", "team-1", "1"} {
 		out, err = run(t, "prompt", "--issue", q, "-c", cfgPath)
@@ -412,18 +454,12 @@ func TestRunOnceJira(t *testing.T) {
 }
 
 func TestBothTrackers(t *testing.T) {
-	dir, gh, jf, hooks := setupWith(t, config.TrackerGitHub, config.TrackerJira)
+	dir, gh, jf, t3 := setupWith(t, config.TrackerGitHub, config.TrackerJira)
 	cfgPath := filepath.Join(dir, config.FileName)
 
 	out, err := run(t, "validate", "-c", cfgPath)
 	if err != nil || !strings.Contains(out, "[github]") || !strings.Contains(out, "[jira]") || !strings.Contains(out, "shared by github, jira") {
 		t.Fatalf("validate (%v):\n%s", err, out)
-	}
-	if _, err := run(t, "prompt", "--t3-task", "-c", cfgPath); err == nil || !strings.Contains(err.Error(), "--tracker") {
-		t.Errorf("--t3-task needs --tracker with several trackers, got %v", err)
-	}
-	if out, err := run(t, "prompt", "--t3-task", "--tracker", "jira", "-c", cfgPath); err != nil || !strings.Contains(out, "{{body.issue.key}}") {
-		t.Errorf("t3 task prompt for jira (%v):\n%s", err, out)
 	}
 	if _, err := run(t, "prompt", "--issue", "1", "-c", cfgPath); err == nil || !strings.Contains(err.Error(), "ambiguous") {
 		t.Errorf("#1 and TEAM-1 must be ambiguous, got %v", err)
@@ -433,23 +469,24 @@ func TestBothTrackers(t *testing.T) {
 	if out, err := run(t, "run", "--once", "--tracker", "jira", "-c", cfgPath); err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
-	if len(*hooks) != 2 || gh.status["i1"] != "Ready" || jf.Status("TEAM-2") != "In Progress" {
-		t.Fatalf("only Jira must start: hooks=%d github=%v", len(*hooks), gh.status)
+	if n := len(t3.started()); n != 2 || gh.status["i1"] != "Ready" || jf.Status("TEAM-2") != "In Progress" {
+		t.Fatalf("only Jira must start: threads=%d github=%v", n, gh.status)
 	}
 
 	// Both: the two Jira sessions fill the shared slots.
 	if out, err := run(t, "run", "--once", "-c", cfgPath); err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
-	if len(*hooks) != 2 {
-		t.Fatalf("no free slot, hooks=%d", len(*hooks))
+	if n := len(t3.started()); n != 2 {
+		t.Fatalf("no free slot, threads=%d", n)
 	}
 	jf.SetStatus("TEAM-1", "In Review")
+	t3.idle("TEAM-1 Jira one")
 	if out, err := run(t, "run", "--once", "-c", cfgPath); err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
-	if len(*hooks) != 3 || gh.status["i1"] != "In Progress" || (*hooks)[2]["tracker"] != "github" {
-		t.Fatalf("GitHub must get the free slot: hooks=%d statuses=%v", len(*hooks), gh.status)
+	if threads := t3.started(); len(threads) != 3 || gh.status["i1"] != "In Progress" || threads[2].title != "#1 Issue i1" {
+		t.Fatalf("GitHub must get the free slot: threads=%v statuses=%v", threads, gh.status)
 	}
 	out, err = run(t, "status", "-c", cfgPath)
 	if err != nil || !strings.Contains(out, "Sessions started by t3aw: 2 of 2") || !strings.Contains(out, "acme/app#1") || !strings.Contains(out, "TEAM-2") {

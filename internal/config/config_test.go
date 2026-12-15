@@ -42,7 +42,7 @@ func TestLoadDefaults(t *testing.T) {
 	if cfg.Concurrency != 1 || cfg.PollInterval.Duration != time.Minute {
 		t.Errorf("concurrency/poll defaults: %d %s", cfg.Concurrency, cfg.PollInterval)
 	}
-	if cfg.Dispatcher.Type != DispatcherWebhook || cfg.Dispatcher.Webhook.URLEnv != "T3AW_WEBHOOK_URL" {
+	if cfg.Dispatcher.TypeSet() || cfg.Dispatcher.CLI.Command != "t3" {
 		t.Errorf("dispatcher defaults: %+v", cfg.Dispatcher)
 	}
 	gh, ok := cfg.Tracker(TrackerGitHub)
@@ -64,7 +64,7 @@ func TestLocalOverride(t *testing.T) {
 		t.Fatalf("unknown fields must fail, got %v", err)
 	}
 	path = write(t, dir, FileName, minimal+"concurrency: 2\n")
-	write(t, dir, LocalFileName, "concurrency: 5\ndispatcher:\n  webhook:\n    url: http://127.0.0.1:3773/api/hooks/a/b\n")
+	write(t, dir, LocalFileName, "concurrency: 5\ndispatcher:\n  cli:\n    command: /opt/t3\n")
 	cfg, err := Load(path)
 	if err != nil {
 		t.Fatal(err)
@@ -75,14 +75,8 @@ func TestLocalOverride(t *testing.T) {
 	if cfg.Statuses[RoleReady] != "Ready" {
 		t.Error("base statuses lost")
 	}
-	t.Setenv("T3AW_WEBHOOK_URL", "")
-	u, err := cfg.Dispatcher.WebhookURL()
-	if err != nil || u != "http://127.0.0.1:3773/api/hooks/a/b" {
-		t.Errorf("webhook url = %q, %v", u, err)
-	}
-	t.Setenv("T3AW_WEBHOOK_URL", "http://env/api/hooks/x/y")
-	if u, _ := cfg.Dispatcher.WebhookURL(); u != "http://env/api/hooks/x/y" {
-		t.Errorf("env must win, got %q", u)
+	if cfg.Dispatcher.CLI.Command != "/opt/t3" {
+		t.Errorf("local dispatcher not applied: %q", cfg.Dispatcher.CLI.Command)
 	}
 }
 
@@ -116,6 +110,7 @@ func TestValidate(t *testing.T) {
 		"cannot be shared":                    "github: {owner: a, project: 1}\nstatuses: {ready: A, in_progress: A, question: C}\n",
 		"lower_snake_case":                    "github: {owner: a, project: 1}\nstatuses: {ready: A, in_progress: B, question: C, In-Review: D}\n",
 		"dispatcher.type":                     minimal + "dispatcher: {type: carrier-pigeon}\n",
+		"webhook dispatcher was removed":      minimal + "dispatcher: {type: webhook}\n",
 		"provider and model":                  minimal + "dispatcher: {type: cli, cli: {provider: claudeAgent}}\n",
 		"needs dispatcher":                    minimal + "dispatcher: {type: cli, cli: {branch: x}}\n",
 		"poll_interval":                       minimal + "poll_interval: 1s\n",
@@ -205,14 +200,12 @@ jira:
   statuses: {ready: Selected, in_progress: In Progress, question: Waiting}
   prompt: "Jira {{.issue.key}}"
   dispatcher:
-    webhook: {url_env: JIRA_HOOK}
     cli: {branch: "f/{{.issue.key}}", worktree: main}
 statuses: {ready: Ready, in_progress: In Progress, question: Needs Info}
 filters: {repositories: [acme/app], labels: [agent]}
 prompt: "shared {{.issue.title}}"
 dispatcher:
   type: cli
-  webhook: {headers: {X-A: "1"}}
   cli: {title: "T {{.issue.title}}", options: {effort: high}, provider: p, model: m}
 `)
 	write(t, dir, LocalFileName, "jira:\n  enabled: true\n  dispatcher:\n    cli: {options: {fast: \"true\"}}\n")
@@ -241,13 +234,13 @@ dispatcher:
 		t.Errorf("prompts: %q / %q", gh.Prompt, j.Prompt)
 	}
 	d := j.Dispatcher
-	if d.Type != DispatcherCLI || d.Webhook.URLEnv != "JIRA_HOOK" || d.CLI.Branch != "f/{{.issue.key}}" || d.CLI.Title != "T {{.issue.title}}" {
+	if d.Type != DispatcherCLI || d.CLI.Worktree != "main" || d.CLI.Branch != "f/{{.issue.key}}" || d.CLI.Title != "T {{.issue.title}}" {
 		t.Errorf("jira dispatcher: %+v", d)
 	}
-	if d.CLI.Options["effort"] != "high" || d.CLI.Options["fast"] != "true" || d.Webhook.Headers["X-A"] != "1" {
-		t.Errorf("maps must merge: %v %v", d.CLI.Options, d.Webhook.Headers)
+	if d.CLI.Options["effort"] != "high" || d.CLI.Options["fast"] != "true" {
+		t.Errorf("maps must merge: %v", d.CLI.Options)
 	}
-	if _, ok := cfg.Dispatcher.CLI.Options["fast"]; ok || gh.Dispatcher.CLI.Branch != "" || gh.Dispatcher.Webhook.URLEnv != "T3AW_WEBHOOK_URL" {
+	if _, ok := cfg.Dispatcher.CLI.Options["fast"]; ok || gh.Dispatcher.CLI.Branch != "" || gh.Dispatcher.CLI.Worktree != "" {
 		t.Errorf("an override must not leak into the shared settings: %+v", gh.Dispatcher)
 	}
 }

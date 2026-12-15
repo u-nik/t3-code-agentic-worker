@@ -47,9 +47,6 @@ type Tracker interface {
 	ProjectData() map[string]any
 	// IssueData is the template data of an item ({{.issue.…}}).
 	IssueData(it Item, body string) map[string]any
-	// IssueFields lists the keys of IssueData, in documentation order. The
-	// T3 Code webhook task prompt gets a placeholder for each of them.
-	IssueFields() []string
 	// Sample returns a made-up item and body to validate templates with.
 	Sample() (Item, string)
 }

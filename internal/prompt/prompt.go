@@ -11,9 +11,7 @@ import (
 	"unicode"
 )
 
-// Data is the template data. Keys mirror the JSON body sent to webhooks, so
-// {{.issue.number}} in a template corresponds to {{body.issue.number}} in a
-// T3 Code webhook task prompt.
+// Data is the template data.
 type Data map[string]any
 
 // Worker identifies this program in template data.
@@ -50,18 +48,6 @@ func New(tracker string, project, issue map[string]any, st Statuses, w Worker) D
 		"statuses":  NonNil(st.All),
 		"worker":    map[string]any{"name": w.Name, "version": w.Version},
 	}
-}
-
-// PlaceholderIssue returns issue data where every field is a T3 Code webhook
-// placeholder such as {{body.issue.number}}. Rendering the prompt with it
-// yields a prompt for a T3 Code scheduled task with a webhook trigger: the
-// instructions stay trusted, T3 Code fills in issue data.
-func PlaceholderIssue(fields []string) map[string]any {
-	issue := map[string]any{}
-	for _, k := range fields {
-		issue[k] = "{{body.issue." + k + "}}"
-	}
-	return issue
 }
 
 // NonNil returns s, or an empty slice instead of nil so that templates and
@@ -104,12 +90,9 @@ var funcs = template.FuncMap{
 	},
 }
 
-// join joins a list. A plain string (e.g. a webhook placeholder) is returned
-// unchanged so templates work in both modes.
+// join joins a list; any other value is printed as is.
 func join(v any, sep string) string {
 	switch x := v.(type) {
-	case string:
-		return x
 	case []string:
 		return strings.Join(x, sep)
 	case []any:

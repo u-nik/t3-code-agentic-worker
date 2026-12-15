@@ -2,12 +2,8 @@ package dispatch
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -21,107 +17,10 @@ import (
 
 func request() Request {
 	return Request{
-		DispatchID: "PVTI_1:100",
-		Prompt:     "do it",
-		Title:      "#1 Thing",
-		Branch:     "feature/1-thing",
-		Data:       prompt.Data{"issue": map[string]any{"number": 1, "title": "Thing"}},
-	}
-}
-
-func TestWebhookDispatch(t *testing.T) {
-	var gotBody []byte
-	var gotHeaders http.Header
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		gotBody, _ = io.ReadAll(r.Body)
-		gotHeaders = r.Header
-		w.Header().Set("X-T3-Hook-Outcome", "accepted")
-		w.WriteHeader(http.StatusAccepted)
-		_, _ = w.Write([]byte(`{"deliveryId":"d-1"}`))
-	}))
-	defer srv.Close()
-
-	wh, err := NewWebhook(srv.URL+"/api/hooks/h/secret-token", "s3cret", "X-T3AW-Signature-256", map[string]string{"X-Extra": "1"}, time.Second, "t3aw/test")
-	if err != nil {
-		t.Fatal(err)
-	}
-	sess, err := wh.Dispatch(context.Background(), request())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if sess.ID != "d-1" || sess.Trackable {
-		t.Errorf("session = %+v", sess)
-	}
-	var body map[string]any
-	if err := json.Unmarshal(gotBody, &body); err != nil {
-		t.Fatal(err)
-	}
-	if body["prompt"] != "do it" || body["dispatch_id"] != "PVTI_1:100" || body["branch"] != "feature/1-thing" {
-		t.Errorf("body = %v", body)
-	}
-	if issue, _ := body["issue"].(map[string]any); issue["title"] != "Thing" {
-		t.Errorf("issue data missing: %v", body["issue"])
-	}
-	if got := gotHeaders.Get("X-T3AW-Signature-256"); got != Sign("s3cret", gotBody) {
-		t.Errorf("signature = %q", got)
-	}
-	if gotHeaders.Get("X-Extra") != "1" || gotHeaders.Get("X-T3AW-Dispatch-Id") != "PVTI_1:100" {
-		t.Errorf("headers = %v", gotHeaders)
-	}
-}
-
-func TestWebhookOutcomes(t *testing.T) {
-	cases := []struct {
-		status  int
-		outcome string
-		body    string
-		wantErr string
-		note    bool
-	}{
-		{404, "not_found", `{"error":"hook_not_found"}`, "hook not found", false},
-		{401, "rejected_signature", `{"error":"invalid_signature"}`, "invalid signature", false},
-		{409, "disabled", `{"error":"hook_disabled"}`, "disabled", false},
-		{202, "filtered", `{"deliveryId":"d"}`, "filters did not match", false},
-		{202, "duplicate", `{"deliveryId":"d"}`, "", true},
-		{200, "", `ok`, "", false}, // a non-T3 endpoint
-	}
-	for _, c := range cases {
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			if c.outcome != "" {
-				w.Header().Set("X-T3-Hook-Outcome", c.outcome)
-			}
-			w.WriteHeader(c.status)
-			_, _ = w.Write([]byte(c.body))
-		}))
-		wh, _ := NewWebhook(srv.URL+"/api/hooks/h/tok", "", "X-Sig", nil, time.Second, "ua")
-		sess, err := wh.Dispatch(context.Background(), request())
-		srv.Close()
-		if c.wantErr == "" {
-			if err != nil {
-				t.Errorf("%d/%s: unexpected error %v", c.status, c.outcome, err)
-			}
-			if c.note != (sess.Note != "") {
-				t.Errorf("%d/%s: note = %q", c.status, c.outcome, sess.Note)
-			}
-			continue
-		}
-		if err == nil || !strings.Contains(err.Error(), c.wantErr) {
-			t.Errorf("%d/%s: got %v, want %q", c.status, c.outcome, err, c.wantErr)
-		}
-	}
-}
-
-func TestWebhookErrorDoesNotLeakToken(t *testing.T) {
-	wh, _ := NewWebhook("http://127.0.0.1:1/api/hooks/h/super-secret", "", "X", nil, 200*time.Millisecond, "ua")
-	_, err := wh.Dispatch(context.Background(), request())
-	if err == nil || strings.Contains(err.Error(), "super-secret") {
-		t.Fatalf("error must not contain the token: %v", err)
-	}
-	if _, err := NewWebhook("ftp://x", "", "", nil, time.Second, ""); err == nil {
-		t.Error("invalid scheme must fail")
-	}
-	if got := Redact("http://127.0.0.1:3773/api/hooks/abc/tok?x=1"); got != "http://127.0.0.1:3773/api/hooks/abc/***" {
-		t.Errorf("Redact = %s", got)
+		Prompt: "do it",
+		Title:  "#1 Thing",
+		Branch: "feature/1-thing",
+		Data:   prompt.Data{"issue": map[string]any{"number": 1, "title": "Thing"}},
 	}
 }
 
@@ -144,7 +43,7 @@ func TestCLIDispatch(t *testing.T) {
 		Command: "t3", Project: "/repo", Provider: "claudeAgent", Model: "claude-opus-5-5",
 		Options: map[string]string{"effort": "high", "fastMode": "false"}, Worktree: "main", Timeout: time.Second,
 	})
-	c.run = fakeRun(&calls, "some log line\n{\"threadId\":\"th-1\",\"runId\":\"r-1\"}\n", nil)
+	c.Run = fakeRun(&calls, "some log line\n{\"threadId\":\"th-1\",\"runId\":\"r-1\"}\n", nil)
 	sess, err := c.Dispatch(context.Background(), request())
 	if err != nil {
 		t.Fatal(err)
@@ -161,11 +60,11 @@ func TestCLIDispatch(t *testing.T) {
 		t.Errorf("prompt must go to stdin, got %q", calls[0].stdin)
 	}
 
-	c.run = fakeRun(&calls, "", errors.New("exit status 1: server not running"))
+	c.Run = fakeRun(&calls, "", errors.New("exit status 1: server not running"))
 	if _, err := c.Dispatch(context.Background(), request()); err == nil || !strings.Contains(err.Error(), "server not running") {
 		t.Errorf("got %v", err)
 	}
-	c.run = fakeRun(&calls, "not json", nil)
+	c.Run = fakeRun(&calls, "not json", nil)
 	if _, err := c.Dispatch(context.Background(), request()); err == nil {
 		t.Error("expected error for unexpected output")
 	}
@@ -182,7 +81,7 @@ func TestCLISessionState(t *testing.T) {
 	for out, active := range cases {
 		var calls []call
 		c := NewCLI(CLI{Command: "t3", BaseDir: "/b", Timeout: time.Second})
-		c.run = fakeRun(&calls, out, nil)
+		c.Run = fakeRun(&calls, out, nil)
 		st, err := c.SessionState(context.Background(), "th-1")
 		if err != nil {
 			t.Fatal(err)
@@ -232,7 +131,7 @@ func TestCLIConfigErrors(t *testing.T) {
 	for msg, isConfig := range cases {
 		var calls []call
 		c := NewCLI(CLI{Command: "t3", Project: "/repo", Timeout: time.Second})
-		c.run = fakeRun(&calls, "", errors.New(msg))
+		c.Run = fakeRun(&calls, "", errors.New(msg))
 		_, err := c.Dispatch(context.Background(), request())
 		if IsConfigError(err) != isConfig {
 			t.Errorf("%q: IsConfigError = %v", msg, !isConfig)
@@ -244,20 +143,6 @@ func TestCLIConfigErrors(t *testing.T) {
 	c := NewCLI(CLI{Command: "definitely-not-a-command-t3aw", Project: "/repo", Timeout: time.Second})
 	if _, err := c.Dispatch(context.Background(), request()); !IsConfigError(err) {
 		t.Errorf("missing command must be a config error, got %v", err)
-	}
-}
-
-func TestWebhookConfigErrors(t *testing.T) {
-	for status, isConfig := range map[int]bool{404: true, 401: true, 409: true, 500: false, 429: false} {
-		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-			w.WriteHeader(status)
-		}))
-		wh, _ := NewWebhook(srv.URL+"/api/hooks/h/tok", "", "X", nil, time.Second, "ua")
-		_, err := wh.Dispatch(context.Background(), request())
-		srv.Close()
-		if err == nil || IsConfigError(err) != isConfig {
-			t.Errorf("HTTP %d: err = %v, config = %v", status, err, IsConfigError(err))
-		}
 	}
 }
 
@@ -321,7 +206,7 @@ func resumeRequest(previous string) Request {
 
 func newScriptedCLI(s *scriptedT3) *CLI {
 	c := NewCLI(CLI{Command: "t3", Project: "/repo", Worktree: "origin/main", Timeout: time.Second})
-	c.run = s.run
+	c.Run = s.run
 	return c
 }
 

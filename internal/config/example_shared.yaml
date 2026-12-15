@@ -30,17 +30,8 @@ stale_after: 0
 # up to the first dot (mac.home and mac.office both give "mac").
 # worker_id: mac-studio
 
+# Sessions start with `t3 thread start` on this machine.
 dispatcher:
-  # webhook: call a T3 Code scheduled task with a webhook trigger.
-  # cli:     start the session with `t3 thread start` on this machine.
-  type: webhook
-  webhook:
-    # The URL contains a secret token. Prefer the environment variable or
-    # agentic-worker.local.yaml over committing it here.
-    url_env: T3AW_WEBHOOK_URL
-    # Optional HMAC-SHA256 signature (hex, prefix "sha256=") of the raw body.
-    secret_env: T3AW_WEBHOOK_SECRET
-    signature_header: X-T3AW-Signature-256
   cli:
     command: t3
     # project: .                 # T3 project id or a path inside the project

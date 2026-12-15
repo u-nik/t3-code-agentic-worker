@@ -1,5 +1,5 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="960" height="456" viewBox="0 0 960 456" role="img" aria-label="t3aw polls GitHub and Jira, sets ready items to In Progress and starts a T3 Code session for each through a webhook or the t3 CLI; the agent reports back on the issue." font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, &#x27;Liberation Mono&#x27;, monospace">
-<title>t3aw polls GitHub and Jira, sets ready items to In Progress and starts a T3 Code session for each through a webhook or the t3 CLI; the agent reports back on the issue.</title>
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="456" viewBox="0 0 960 456" role="img" aria-label="t3aw polls GitHub and Jira, sets ready items to In Progress and starts a T3 Code session for each with the t3 CLI; the agent reports back on the issue." font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, &#x27;Liberation Mono&#x27;, monospace">
+<title>t3aw polls GitHub and Jira, sets ready items to In Progress and starts a T3 Code session for each with the t3 CLI; the agent reports back on the issue.</title>
 <defs>
 <pattern id="dots" width="16" height="16" patternUnits="userSpaceOnUse"><rect x="7" y="7" width="2" height="2" fill="#232842"/></pattern>
 </defs>
@@ -288,26 +288,22 @@
 <text x="716" y="88" font-size="12" fill="#a3abc2" font-weight="700" letter-spacing="2">T3 CODE</text>
 <path d="M728,108H888V112H892V116H896V160H892V164H888V168H728V164H724V160H720V116H724V112H728Z" fill="#0b0d16"/>
 <path d="M724,104H884V108H888V112H892V156H888V160H884V164H724V160H720V156H716V112H720V108H724Z" fill="#1c2135" stroke="#7ef3ff" stroke-width="2"/>
-<text x="730" y="130" font-size="15" fill="#eef1f7" font-weight="700">scheduled task</text>
-<text x="730" y="150" font-size="13" fill="#a3abc2">webhook trigger</text>
-<path d="M728,184H888V188H892V192H896V236H892V240H888V244H728V240H724V236H720V192H724V188H728Z" fill="#0b0d16"/>
-<path d="M724,180H884V184H888V188H892V232H888V236H884V240H724V236H720V232H716V188H720V184H724Z" fill="#1c2135" stroke="#7ef3ff" stroke-width="2"/>
-<text x="730" y="206" font-size="15" fill="#eef1f7" font-weight="700">t3 CLI</text>
-<text x="730" y="226" font-size="13" fill="#a3abc2">same machine</text>
+<text x="730" y="130" font-size="15" fill="#eef1f7" font-weight="700">t3 CLI</text>
+<text x="730" y="150" font-size="13" fill="#a3abc2">same machine</text>
 <path d="M728,276H888V280H892V284H896V344H892V348H888V352H728V348H724V344H720V284H724V280H728Z" fill="#0b0d16"/>
 <path d="M724,272H884V276H888V280H892V340H888V344H884V348H724V344H720V340H716V280H720V276H724Z" fill="#1a2a3a" stroke="#7ef3ff" stroke-width="2"/>
 <text x="730" y="298" font-size="15" fill="#eef1f7" font-weight="700">agent session</text>
 <text x="730" y="318" font-size="13" fill="#a3abc2">worktree if set up</text>
 <text x="730" y="336" font-size="13" fill="#a3abc2">→ draft PR</text>
-<polyline points="892,134 914,134 914,312 892,312" fill="none" stroke="#a3abc2" stroke-width="2"/>
-<path d="M892,311H888V309H884V307H880V317H884V315H888V313H892Z" fill="#a3abc2" transform="rotate(180 892 312)"/>
-<polyline points="892,210 914,210" fill="none" stroke="#a3abc2" stroke-width="2"/>
+<polyline points="804,164 804,272" fill="none" stroke="#a3abc2" stroke-width="2"/>
+<path d="M804,271H800V269H796V267H792V277H796V275H800V273H804Z" fill="#a3abc2" transform="rotate(90 804 272)"/>
+<text x="816" y="222" font-size="13" fill="#a3abc2">thread start</text>
 <polyline points="604,134 716,134" fill="none" stroke="#ffb52e" stroke-width="2"/>
 <path d="M716,133H712V131H708V129H704V139H708V137H712V135H716Z" fill="#ffb52e"/>
-<text x="652" y="124" font-size="13" fill="#ffb52e" text-anchor="middle">webhook</text>
-<polyline points="604,210 716,210" fill="none" stroke="#ffb52e" stroke-width="2"/>
-<path d="M716,209H712V207H708V205H704V215H708V213H712V211H716Z" fill="#ffb52e"/>
-<text x="652" y="200" font-size="13" fill="#ffb52e" text-anchor="middle">cli</text>
+<text x="660" y="124" font-size="13" fill="#ffb52e" text-anchor="middle">start</text>
+<polyline points="716,154 604,154" fill="none" stroke="#a3abc2" stroke-width="2"/>
+<path d="M604,153H600V151H596V149H592V159H596V157H600V155H604Z" fill="#a3abc2" transform="rotate(180 604 154)"/>
+<text x="660" y="174" font-size="13" fill="#a3abc2" text-anchor="middle">watch</text>
 <polyline points="804,348 804,428 152,428 152,312" fill="none" stroke="#7ef3ff" stroke-width="2"/>
 <path d="M152,311H148V309H144V307H140V317H144V315H148V313H152Z" fill="#7ef3ff" transform="rotate(270 152 312)"/>
 <text x="478" y="418" font-size="13" fill="#7ef3ff" text-anchor="middle">agent comments, sets Needs Info · In Review · Blocked (gh / acli)</text>
