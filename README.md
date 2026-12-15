@@ -132,6 +132,8 @@ filters:
   exclude_labels: [question]      # issues with any of them are skipped
 
 concurrency: 2             # sessions running at the same time, shared by all trackers
+# concurrency_groups:      # caps for some workflows together (see Workflows)
+#   build: {concurrency: 1, workflows: [github, github/review]}
 poll_interval: 60s
 stale_after: 0             # e.g. 6h: free the slot of a session running longer
 # worker_id: mac-studio    # this machine's name in the pin label t3aw:<id> (default: from the host name); set it in the local file
@@ -234,6 +236,16 @@ github:
 - A workflow takes the items in its own `ready` status, sets its own `in_progress` and starts a session with its own `prompt`. `prompt` is required. Every other setting (`statuses`, `filters`, `concurrency`, `resume_prompt`, `dispatcher`, `enabled`) falls back to the tracker's; `dispatcher` is merged on top of it. `concurrency` limits the workflow's own sessions.
 - Logs, `validate` and `status` name a workflow `<tracker>/<name>`, for example `github/review`. `--tracker github/review` selects it, `--tracker github` only the main workflow.
 - All workflows share the `concurrency` slots. An item is in one session at a time: the review starts once the main workflow's thread is idle.
+- `concurrency_groups` cap some workflows together, for example the build and the review at one session, while a quick classification runs without a cap:
+
+  ```yaml
+  concurrency_groups:
+    build:
+      concurrency: 1
+      workflows: [github, github/review]   # named like in logs and --tracker
+  ```
+
+  With groups, the top-level `concurrency` is an optional cap on all sessions; without it, a workflow in no group starts every ready item it gets. Without groups, `concurrency` defaults to 1 as before. A workflow can be in several groups and must stay under each of them and under its own `concurrency`. A group in `agentic-worker.local.yaml` is merged into the one of the same name, so a machine can set only its `concurrency`.
 - Every workflow continues its own last thread of an item. When the review asks for changes, the main workflow's thread continues; when the item is back in review, the review's thread continues. A further workflow's thread title starts with its name (`review: #12 …`), so that it does not continue another workflow's thread when the item's branch exists.
 - A work item stays claimed by the workflow that started it until that workflow runs again and releases it. `t3aw run` warns about such claims of workflows it does not run, and `t3aw status` lists them as not watched.
 - The [pin](#several-workers) covers all workflows: the worker that started an item also runs its other workflows.
@@ -251,7 +263,7 @@ github:
    - is closed (Jira: a status of the "done" category) or removed from the project (Jira: no longer in a configured status),
    - its T3 thread has ended. If the agent ended without changing the status, the item is moved to `failed` (if configured),
    - has been running longer than `stale_after` (the item stays in `in_progress` for you to look at).
-3. Open items in `ready` that pass the filters and are not [blocked](#blocked-work-items) fill the free slots from the top of the board. All trackers share the `concurrency` slots and take turns, also from one poll to the next, so a long queue in one tracker does not starve the other. A tracker with its own `concurrency` stops at that limit.
+3. Open items in `ready` that pass the filters and are not [blocked](#blocked-work-items) fill the free slots from the top of the board. All trackers share the `concurrency` slots and take turns, also from one poll to the next, so a long queue in one tracker does not starve the other. A tracker with its own `concurrency` stops at that limit, a workflow in a [concurrency group](#workflows) at the group's.
 4. For each item, `t3aw` pins it to itself (see [Several workers](#several-workers)), sets `in_progress` and then starts the session. If starting fails, the status goes back to `ready`, and that item is retried after two poll intervals, then with a doubling wait of at most 30 minutes. If the tracker also rejects the move back to `ready`, `t3aw` logs `could not revert status to ready` and the item stays in `in_progress` without a slot; move it back to `ready` yourself to have it picked up again. A configuration problem that would hit every item (no model for the T3 project, unknown T3 project, `t3` not found) stops `t3aw run` with a hint instead.
 
 Items someone moved to `in_progress` by hand do not take up a slot. With `--tracker`, only the sessions of the selected trackers count.

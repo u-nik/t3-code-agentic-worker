@@ -105,12 +105,18 @@ type Config struct {
 	Jira   *Jira   `yaml:"jira"`
 	// Statuses, Filters, Prompt, ResumePrompt and Dispatcher are shared by
 	// all trackers; a tracker section can override each of them.
-	Statuses     map[string]string `yaml:"statuses"`
-	Filters      Filters           `yaml:"filters"`
-	Concurrency  int               `yaml:"concurrency"`
-	PollInterval Duration          `yaml:"poll_interval"`
-	StaleAfter   Duration          `yaml:"stale_after"`
-	StateFile    string            `yaml:"state_file"`
+	Statuses map[string]string `yaml:"statuses"`
+	Filters  Filters           `yaml:"filters"`
+	// Concurrency caps the sessions of all workflows together. Default: 1
+	// without concurrency groups, no overall cap with them.
+	Concurrency int `yaml:"concurrency"`
+	// ConcurrencyGroups cap the sessions of the workflows they list
+	// together. A workflow in no group has no cap but its own concurrency
+	// and the overall one.
+	ConcurrencyGroups ConcurrencyGroups `yaml:"concurrency_groups"`
+	PollInterval      Duration          `yaml:"poll_interval"`
+	StaleAfter        Duration          `yaml:"stale_after"`
+	StateFile         string            `yaml:"state_file"`
 	// WorkerID names this worker in the label that pins a work item to it
 	// (t3aw:<id>). Default: the host name (see DefaultWorkerID).
 	WorkerID     string     `yaml:"worker_id"`
@@ -154,25 +160,63 @@ type Workflows map[string]*Overrides
 
 // UnmarshalYAML implements yaml.Unmarshaler.
 func (w *Workflows) UnmarshalYAML(n *yaml.Node) error {
-	if n.Kind != yaml.MappingNode {
-		return fmt.Errorf("line %d: workflows must be a map of name -> settings", n.Line)
-	}
 	if *w == nil {
 		*w = Workflows{}
+	}
+	return decodeNamed(n, *w, "workflow")
+}
+
+// ConcurrencyGroup is a cap on the sessions of some workflows together.
+type ConcurrencyGroup struct {
+	Concurrency int `yaml:"concurrency"`
+	// Workflows are named like in logs and --tracker: "github",
+	// "github/review".
+	Workflows []string `yaml:"workflows"`
+}
+
+// ConcurrencyGroups are the concurrency groups by name. A group in
+// agentic-worker.local.yaml is merged into the one of the same name, e.g.
+// to set its concurrency for one machine.
+type ConcurrencyGroups map[string]*ConcurrencyGroup
+
+// UnmarshalYAML implements yaml.Unmarshaler.
+func (g *ConcurrencyGroups) UnmarshalYAML(n *yaml.Node) error {
+	if *g == nil {
+		*g = ConcurrencyGroups{}
+	}
+	return decodeNamed(n, *g, "concurrency group")
+}
+
+// Of returns the names of the groups that list a workflow, sorted.
+func (g ConcurrencyGroups) Of(workflow string) []string {
+	var names []string
+	for _, name := range slices.Sorted(maps.Keys(g)) {
+		if slices.Contains(g[name].Workflows, workflow) {
+			names = append(names, name)
+		}
+	}
+	return names
+}
+
+// decodeNamed decodes a map of name -> settings onto m, merging an entry
+// into the one of the same name that an earlier file set.
+func decodeNamed[T any](n *yaml.Node, m map[string]*T, what string) error {
+	if n.Kind != yaml.MappingNode {
+		return fmt.Errorf("line %d: %ss must be a map of name -> settings", n.Line, what)
 	}
 	seen := map[string]bool{}
 	for i := 0; i+1 < len(n.Content); i += 2 {
 		name := n.Content[i].Value
 		if seen[name] {
-			return fmt.Errorf("line %d: workflow %q is defined twice", n.Content[i].Line, name)
+			return fmt.Errorf("line %d: %s %q is defined twice", n.Content[i].Line, what, name)
 		}
 		seen[name] = true
-		o := (*w)[name]
-		if o == nil {
-			o = &Overrides{}
-			(*w)[name] = o
+		v := m[name]
+		if v == nil {
+			v = new(T)
+			m[name] = v
 		}
-		if err := decodeStrict(n.Content[i+1], o); err != nil {
+		if err := decodeStrict(n.Content[i+1], v); err != nil {
 			return err
 		}
 	}
@@ -447,7 +491,7 @@ func (c *Config) ApplyDefaults() {
 			j.Timeout.Duration = 60 * time.Second
 		}
 	}
-	if c.Concurrency == 0 {
+	if c.Concurrency == 0 && len(c.ConcurrencyGroups) == 0 {
 		c.Concurrency = 1
 	}
 	if c.PollInterval.Duration == 0 {
@@ -514,7 +558,7 @@ func (c *Config) Validate() error {
 			add("jira.timeout: must not be negative")
 		}
 	}
-	if c.Concurrency < 1 {
+	if c.Concurrency < 0 || c.Concurrency == 0 && len(c.ConcurrencyGroups) == 0 {
 		add("concurrency: must be at least 1")
 	}
 	if c.PollInterval.Duration < 10*time.Second {
@@ -566,6 +610,21 @@ func (c *Config) Validate() error {
 			}
 			c.validateTracker(key, wo, ws, add)
 			c.trackers = append(c.trackers, ws)
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(c.ConcurrencyGroups)) {
+		key := "concurrency_groups." + name
+		g := c.ConcurrencyGroups[name] // never nil: see decodeNamed
+		if g.Concurrency < 1 {
+			add("%s.concurrency: must be at least 1", key)
+		}
+		if len(g.Workflows) == 0 {
+			add("%s.workflows: required (the workflows that share the limit, e.g. github, github/review)", key)
+		}
+		for _, wf := range g.Workflows {
+			if _, ok := c.Tracker(wf); !ok {
+				add("%s.workflows: %q is not a configured workflow (e.g. github, github/review)", key, wf)
+			}
 		}
 	}
 	if len(errs) > 0 {

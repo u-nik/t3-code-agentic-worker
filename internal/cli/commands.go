@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -28,10 +29,11 @@ func newRunCmd(g *globals) *cobra.Command {
 		Short:   "Watch the trackers and start sessions for ready work items",
 		Long: `Watch the configured trackers (GitHub, Jira) and start a T3 Code session for
 each work item in the "ready" status, keeping at most "concurrency" sessions
-running. With several trackers the slots are shared and the trackers take
-turns; --tracker limits the run to some of them. A work item that is blocked
-by one that is not done yet (GitHub: "Blocked by", Jira: "is blocked by")
-waits until its blockers are done.
+running, and at most the "concurrency" of each of "concurrency_groups" for the
+workflows it lists. With several trackers the slots are shared and the
+trackers take turns; --tracker limits the run to some of them. A work item
+that is blocked by one that is not done yet (GitHub: "Blocked by", Jira: "is
+blocked by") waits until its blockers are done.
 
 For every work item it starts, t3aw first sets the status to "in_progress" and
 then starts a T3 Code thread with the t3 CLI. A slot is freed when the item
@@ -114,7 +116,15 @@ func newValidateCmd(g *globals) *cobra.Command {
 					return err
 				}
 			}
-			fmt.Fprintf(out, "\nconcurrency: %d (shared by %s), poll interval %s\n", e.cfg.Concurrency, sourceNames(w.Sources), e.cfg.PollInterval.String())
+			if e.cfg.Concurrency > 0 {
+				fmt.Fprintf(out, "\nconcurrency: %d (shared by %s), poll interval %s\n", e.cfg.Concurrency, sourceNames(w.Sources), e.cfg.PollInterval.String())
+			} else {
+				fmt.Fprintf(out, "\nconcurrency: no overall limit, poll interval %s\n", e.cfg.PollInterval.String())
+			}
+			for _, name := range slices.Sorted(maps.Keys(e.cfg.ConcurrencyGroups)) {
+				g := e.cfg.ConcurrencyGroups[name]
+				fmt.Fprintf(out, "group %s: at most %d (shared by %s)\n", name, g.Concurrency, strings.Join(g.Workflows, ", "))
+			}
 			fmt.Fprintf(out, "worker id:   %s (pins work items with the label %s%s)\n", w.ID, worker.PinPrefix, w.ID)
 			fmt.Fprintln(out, "OK")
 			return nil
@@ -245,7 +255,14 @@ func newStatusCmd(g *globals) *cobra.Command {
 					}
 				}
 			}
-			fmt.Fprintf(out, "Sessions started by t3aw: %d of %d\n", w.Running(), e.cfg.Concurrency)
+			if e.cfg.Concurrency > 0 {
+				fmt.Fprintf(out, "Sessions started by t3aw: %d of %d\n", w.Running(), e.cfg.Concurrency)
+			} else {
+				fmt.Fprintf(out, "Sessions started by t3aw: %d\n", w.Running())
+			}
+			for _, name := range slices.Sorted(maps.Keys(e.cfg.ConcurrencyGroups)) {
+				fmt.Fprintf(out, "  group %s: %d of at most %d\n", name, w.GroupRunning(name), e.cfg.ConcurrencyGroups[name].Concurrency)
+			}
 			tw := tabwriter.NewWriter(out, 0, 2, 2, ' ', 0)
 			for _, c := range w.State.Claims() {
 				status, ok := statusOf[c.ItemID]
