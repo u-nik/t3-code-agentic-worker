@@ -260,7 +260,7 @@ and passes the rendered prompt on stdin, so the prompt is a normal, trusted user
 
 Set `provider` and `model` unless the T3 project has a default model; otherwise T3 Code refuses to start the thread. The provider is the id of a provider instance in T3 Code (for example `claudeAgent`); `t3 thread list --json` shows the ids your threads use. Set `worktree` so that each session gets its own checkout instead of working in your project folder.
 
-Earlier versions could also start sessions through a T3 Code webhook trigger. That dispatcher was removed: delete `dispatcher.type: webhook` and the `webhook` settings from your configuration and set up `dispatcher.cli`. If the old scheduled task had filters, move them to [`filters`](#configuration). `t3aw` cannot see the threads that the webhook started: such an issue keeps its slot until it leaves `in_progress` (or `stale_after` passes), it is not moved to `failed`, and it gets a new thread when it is ready again.
+Earlier versions could also start sessions through a T3 Code webhook trigger. That dispatcher was removed: delete `dispatcher.type: webhook` and the `webhook` settings from your configuration and set up `dispatcher.cli`. If the old scheduled task had instructions of its own, move them into `prompt` and write placeholders such as `{{body.issue.number}}` as `{{.issue.number}}`; move its filters to [`filters`](#configuration). `t3aw` cannot see the threads that the webhook started: such an issue keeps its slot until it leaves `in_progress` (or `stale_after` passes), and it is not moved to `failed`. When it is ready again, it starts like an issue without a known thread (see [Continuing a session](#continuing-a-session) for when an existing branch continues a thread instead).
 
 ## Prompt
 
