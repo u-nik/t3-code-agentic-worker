@@ -69,6 +69,9 @@ type Worker struct {
 	backoff   map[string]retry  // item id -> retry state after failed starts
 	turn      int               // index of the source whose turn it is to start next
 	waiting   map[string]string // item id -> the blockers last logged for it
+	// paused holds, by source name, until when a source starts no sessions
+	// because one of its threads hit a usage limit.
+	paused map[string]time.Time
 }
 
 // retry tracks failed start attempts of one item.
@@ -79,6 +82,13 @@ type retry struct {
 
 // maxBackoff caps the wait before retrying an item whose start failed.
 const maxBackoff = 30 * time.Minute
+
+// limitPause is how long a tracker starts no sessions after one of its
+// threads hit a usage limit of its provider.
+//
+// ponytail: fixed; wait until the reset time once `t3 thread show --json`
+// carries usageLimitResetAt (pingdotgg/t3code#35270).
+const limitPause = 30 * time.Minute
 
 // PinPrefix starts the label that pins a work item to the worker that
 // started it: t3aw:<worker id>. Other workers leave a pinned item alone, so
@@ -276,7 +286,11 @@ func (w *Worker) Tick(ctx context.Context) (TickResult, error) {
 		}
 		ready := w.Candidates(src, items)
 		res.Ready += len(ready)
-		queues = append(queues, &queue{src: src, index: i, items: ready, free: w.sourceFree(src)})
+		q := &queue{src: src, index: i, items: ready, free: w.sourceFree(src)}
+		if w.now().Before(w.paused[src.Name()]) {
+			q.free = 0
+		}
+		queues = append(queues, q)
 	}
 	// Forget the blockers of items that no longer wait in ready.
 	maps.DeleteFunc(w.waiting, func(id, _ string) bool {
@@ -526,6 +540,9 @@ func (w *Worker) reconcile(ctx context.Context, src *Source, byID map[string]tra
 			switch {
 			case err != nil:
 				w.Log.Warn("could not check session", "issue", c.IssueRef, "session", c.SessionID, "err", err)
+			case !ss.Active && ss.Limited:
+				reason = "session hit a usage limit"
+				w.limitReached(ctx, src, it, ss.Error)
 			case !ss.Active:
 				reason = fmt.Sprintf("session ended (%s) without a status change", ss.Status)
 				w.markFailed(ctx, src, it)
@@ -572,6 +589,20 @@ func (w *Worker) forgetFinished(src *Source, byID map[string]tracker.Item) {
 	if err != nil {
 		w.Log.Error("could not update state file", "err", err)
 	}
+}
+
+// limitReached handles an item whose thread stopped at a usage limit: the
+// item goes back to ready, and its tracker starts no sessions for
+// limitPause. Then the item's thread continues with the resume prompt.
+func (w *Worker) limitReached(ctx context.Context, src *Source, it tracker.Item, msg string) {
+	if w.paused == nil {
+		w.paused = map[string]time.Time{}
+	}
+	until := w.now().Add(limitPause)
+	w.paused[src.Name()] = until
+	w.Log.Warn("session hit a usage limit; the tracker starts no sessions until the pause is over",
+		"tracker", src.Name(), "issue", it.Ref, "err", msg, "until", until.Format(time.RFC3339))
+	w.revert(ctx, src, it)
 }
 
 func (w *Worker) markFailed(ctx context.Context, src *Source, it tracker.Item) {

@@ -43,6 +43,7 @@ The status names come from your board; `t3aw` only knows them by their role (`re
 | agent | `in_progress` → `question` | it needs an answer; the questions are in an issue comment |
 | agent | `in_progress` → `review` | its draft pull request is open and its checks and automated reviews are dealt with |
 | agent, `t3aw` | `in_progress` → `failed` | the agent is blocked, or its thread ended without a status change; only if a `failed` status is configured |
+| `t3aw` | `in_progress` → `ready` | its thread stopped at a usage limit of its provider; the thread continues after a pause ([How sessions are counted](#how-sessions-are-counted)) |
 | you | any of them → `ready` | you answered, reviewed or unblocked it; the work continues |
 
 An issue takes up a slot while it is in `in_progress`. It keeps the slot after a status change for as long as its T3 thread still works.
@@ -249,7 +250,7 @@ github:
 2. The work items `t3aw` started are tracked in a state file in your user state directory, one per `agentic-worker.yaml` (`t3aw status` shows the path). A slot is freed when the item
    - leaves the `in_progress` status (for example, the agent moved it to `question` or `review`). The slot is only freed once the item's T3 thread is idle too: while T3 Code watches the agent's pull request for checks and AI reviews, or the agent addresses their comments, the thread still works and keeps its slot,
    - is closed (Jira: a status of the "done" category) or removed from the project (Jira: no longer in a configured status),
-   - its T3 thread has ended. If the agent ended without changing the status, the item is moved to `failed` (if configured),
+   - its T3 thread has ended. If the agent ended without changing the status, the item is moved to `failed` (if configured). If the thread stopped at a usage or rate limit of its provider, the item goes back to `ready` instead, and its tracker (or workflow) starts no sessions for 30 minutes; then the item continues in the same thread. `t3aw` recognizes the limit by the error text that `t3 thread show` reports,
    - has been running longer than `stale_after` (the item stays in `in_progress` for you to look at).
 3. Open items in `ready` that pass the filters and are not [blocked](#blocked-work-items) fill the free slots from the top of the board. All trackers share the `concurrency` slots and take turns, also from one poll to the next, so a long queue in one tracker does not starve the other. A tracker with its own `concurrency` stops at that limit.
 4. For each item, `t3aw` pins it to itself (see [Several workers](#several-workers)), sets `in_progress` and then starts the session. If starting fails, the status goes back to `ready`, and that item is retried after two poll intervals, then with a doubling wait of at most 30 minutes. If the tracker also rejects the move back to `ready`, `t3aw` logs `could not revert status to ready` and the item stays in `in_progress` without a slot; move it back to `ready` yourself to have it picked up again. A configuration problem that would hit every item (no model for the T3 project, unknown T3 project, `t3` not found) stops `t3aw run` with a hint instead.
