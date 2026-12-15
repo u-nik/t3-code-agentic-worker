@@ -523,3 +523,53 @@ func TestConfigReloaderRetriesFailedChange(t *testing.T) {
 		t.Fatalf("adopted config reloaded again: %v %v", cfg, err)
 	}
 }
+
+func TestJiraReviewWorkflow(t *testing.T) {
+	dir, _, jf, hooks := setupWith(t, config.TrackerJira)
+	jf.Statuses = append(jf.Statuses, "Reviewing", "Approved")
+	cfgPath := filepath.Join(dir, config.FileName)
+	raw, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := strings.Replace(string(raw), "  project: TEAM\n", `  project: TEAM
+  workflows:
+    review:
+      statuses: {ready: In Review, in_progress: Reviewing, question: Needs Info, changes: Ready, approved: Approved}
+      prompt: "Review {{.issue.key}}"
+      dispatcher: {webhook: {url_env: T3AW_REVIEW_WEBHOOK_URL}}
+`, 1)
+	if err := os.WriteFile(cfgPath, []byte(cfg), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("T3AW_REVIEW_WEBHOOK_URL", os.Getenv("T3AW_WEBHOOK_URL")+"-review")
+
+	out, err := run(t, "validate", "-c", cfgPath)
+	if err != nil || !strings.Contains(out, "[jira/review]") || !strings.Contains(out, "shared by jira, jira/review") {
+		t.Fatalf("validate (%v):\n%s", err, out)
+	}
+	if _, err := run(t, "prompt", "--t3-task", "-c", cfgPath); err == nil || !strings.Contains(err.Error(), "jira, jira/review") {
+		t.Errorf("--t3-task needs --tracker with several workflows, got %v", err)
+	}
+	if out, err := run(t, "prompt", "--t3-task", "--tracker", "jira/review", "-c", cfgPath); err != nil || out != "Review {{body.issue.key}}" {
+		t.Errorf("t3 task prompt for the review (%v): %q", err, out)
+	}
+	if out, err := run(t, "prompt", "--issue", "TEAM-1", "-c", cfgPath); err != nil || !strings.Contains(out, "TEAM-1") || strings.HasPrefix(out, "Review") {
+		t.Errorf("the main workflow's prompt (%v):\n%s", err, out)
+	}
+
+	if out, err := run(t, "run", "--once", "-c", cfgPath); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	jf.SetStatus("TEAM-1", "In Review")
+	if out, err := run(t, "run", "--once", "-c", cfgPath); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	if len(*hooks) != 3 || (*hooks)[2]["prompt"] != "Review TEAM-1" || jf.Status("TEAM-1") != "Reviewing" {
+		t.Fatalf("the review must start: hooks=%d status=%s", len(*hooks), jf.Status("TEAM-1"))
+	}
+	out, err = run(t, "status", "-c", cfgPath)
+	if err != nil || !strings.Contains(out, "[jira/review]") || !strings.Contains(out, "ready: In Review") || !strings.Contains(out, "Sessions started by t3aw: 2 of 2") {
+		t.Errorf("status (%v):\n%s", err, out)
+	}
+}

@@ -1,7 +1,8 @@
 // Package state persists which work items the worker has claimed, so that
-// the concurrency limit survives restarts, and the last session of each item,
-// so that an item that comes back to ready continues in that session. One
-// state file holds the items of all trackers of a configuration.
+// the concurrency limit survives restarts, and the last session of each item
+// per workflow, so that an item that comes back to a workflow's ready status
+// continues in that session. One state file holds the items of all trackers
+// of a configuration.
 package state
 
 import (
@@ -26,7 +27,8 @@ const LegacyTracker = "github"
 // for.
 type Claim struct {
 	ItemID string `json:"item_id"`
-	// Tracker is the tracker the item belongs to (empty: LegacyTracker).
+	// Tracker is the tracker the item belongs to, or tracker/workflow for a
+	// further workflow of the tracker (empty: LegacyTracker).
 	Tracker    string    `json:"tracker,omitempty"`
 	IssueRef   string    `json:"issue"`
 	URL        string    `json:"url"`
@@ -59,8 +61,11 @@ type Store struct {
 	path     string
 	config   string
 	claims   map[string]*Claim
-	previous map[string]*Claim // released claims: the last session per item
+	previous map[string]*Claim // released claims: the last session per item and workflow (see previousKey)
 }
+
+// previousKey keys a previous session by workflow and item.
+func previousKey(tracker, itemID string) string { return tracker + " " + itemID }
 
 // DefaultPath returns the per-user state file of a configuration file.
 func DefaultPath(configPath string) (string, error) {
@@ -158,8 +163,9 @@ func Open(path, config string) (*Store, error) {
 	if f.Claims != nil {
 		s.claims = f.Claims
 	}
-	if f.Previous != nil {
-		s.previous = f.Previous
+	for _, c := range f.Previous {
+		// Files written before workflows keyed the sessions by item id.
+		s.previous[previousKey(c.TrackerName(), c.ItemID)] = c
 	}
 	return s, nil
 }
@@ -216,7 +222,8 @@ func (s *Store) Delete(itemID string) error {
 	return s.saveLocked()
 }
 
-// Release removes a claim and remembers it as the item's previous session.
+// Release removes a claim and remembers it as the item's previous session
+// in the claim's workflow.
 func (s *Store) Release(itemID string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -225,15 +232,16 @@ func (s *Store) Release(itemID string) error {
 		return nil
 	}
 	delete(s.claims, itemID)
-	s.previous[itemID] = c
+	s.previous[previousKey(c.TrackerName(), itemID)] = c
 	return s.saveLocked()
 }
 
-// Previous returns the last released claim of an item.
-func (s *Store) Previous(itemID string) (*Claim, bool) {
+// Previous returns the last released claim of an item in a workflow
+// (Claim.Tracker).
+func (s *Store) Previous(tracker, itemID string) (*Claim, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	c, ok := s.previous[itemID]
+	c, ok := s.previous[previousKey(tracker, itemID)]
 	if !ok {
 		return nil, false
 	}

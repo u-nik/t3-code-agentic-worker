@@ -96,20 +96,47 @@ func TestReleaseRemembersSession(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if prev, ok := re.Previous("a"); !ok || prev.SessionID != "th-a" || !prev.Trackable {
+	if prev, ok := re.Previous("github", "a"); !ok || prev.SessionID != "th-a" || !prev.Trackable {
 		t.Errorf("previous(a) = %+v, %v", prev, ok)
 	}
-	if _, ok := re.Previous("c"); ok {
+	if _, ok := re.Previous("github", "c"); ok {
 		t.Error("a deleted claim must not be remembered")
 	}
 	if err := re.Prune(func(c *Claim) bool { return c.ItemID == "a" }); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := re.Previous("b"); ok {
+	if _, ok := re.Previous("github", "b"); ok {
 		t.Error("prune must forget b")
 	}
-	if _, ok := re.Previous("a"); !ok {
+	if _, ok := re.Previous("github", "a"); !ok {
 		t.Error("prune must keep a")
+	}
+}
+
+func TestPreviousPerWorkflow(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "state.json")
+	// Written before workflows: the previous sessions are keyed by item id.
+	legacy := `{"version": 1, "claims": {}, "previous": {"a": {"item_id": "a", "tracker": "jira", "session_id": "th-a"}}}`
+	if err := os.WriteFile(path, []byte(legacy), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s, err := Open(path, "p")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if prev, ok := s.Previous("jira", "a"); !ok || prev.SessionID != "th-a" {
+		t.Fatalf("legacy previous = %+v, %v", prev, ok)
+	}
+	// The review of a keeps its own session; the build session stays.
+	_ = s.Put(&Claim{ItemID: "a", Tracker: "jira/review", SessionID: "th-r"})
+	if err := s.Release("a"); err != nil {
+		t.Fatal(err)
+	}
+	if prev, _ := s.Previous("jira", "a"); prev.SessionID != "th-a" {
+		t.Errorf("build session = %+v", prev)
+	}
+	if prev, _ := s.Previous("jira/review", "a"); prev.SessionID != "th-r" {
+		t.Errorf("review session = %+v", prev)
 	}
 }
 

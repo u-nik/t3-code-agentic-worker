@@ -204,6 +204,7 @@ func newStatusCmd(g *globals) *cobra.Command {
 			var pinned []string             // ready items waiting for another worker
 			var blocked []string            // ready items waiting for their blockers
 			statusOf := map[string]string{} // item id -> status
+			counted := map[string]bool{}    // trackers whose status counts are shown
 			for _, src := range w.Sources {
 				items, err := src.Tracker.Items(cmd.Context())
 				if err != nil {
@@ -218,8 +219,13 @@ func newStatusCmd(g *globals) *cobra.Command {
 				}
 				p := src.Tracker.Project()
 				fmt.Fprintf(out, "[%s] %s (%s)\n", src.Name(), p.Title, p.URL)
-				for _, name := range src.Tracker.Statuses().All {
-					fmt.Fprintf(out, "  %-20s %d\n", name, counts[name])
+				if !counted[src.Tracker.Name()] { // the workflows of a tracker share its board
+					counted[src.Tracker.Name()] = true
+					for _, name := range src.Tracker.Statuses().All {
+						fmt.Fprintf(out, "  %-20s %d\n", name, counts[name])
+					}
+				} else {
+					fmt.Fprintf(out, "  ready: %s\n", src.Tracker.Statuses().Names[config.RoleReady])
 				}
 				if src.Settings.Concurrency > 0 {
 					fmt.Fprintf(out, "  sessions: %d of at most %d\n", len(w.Claims(src)), src.Settings.Concurrency)
@@ -364,8 +370,11 @@ func newPromptCmd(g *globals) *cobra.Command {
   t3aw prompt --issue 12 --resume the message its earlier session would get when
                                   #12 comes back to ready (cli dispatcher)
   t3aw prompt --t3-task           a prompt to paste into a T3 Code scheduled task
-                                  with a webhook trigger (with several trackers,
-                                  pick one with --tracker: each needs its own task)
+                                  with a webhook trigger (with several trackers or
+                                  workflows, pick one with --tracker github,
+                                  --tracker github/review, …: each needs its own task)
+
+The prompt of a further workflow: --tracker <tracker>/<workflow>.
 
 T3 Code marks every value inserted from a webhook request as untrusted data.
 That is why the webhook dispatcher does not rely on {{body.prompt}}: with
@@ -394,7 +403,7 @@ whenever you change the prompt.`,
 			}
 			if t3Task {
 				if len(w.Sources) > 1 {
-					return fmt.Errorf("several trackers are configured (%s); each needs its own T3 Code task: pass --tracker", sourceNames(w.Sources))
+					return fmt.Errorf("several trackers or workflows are configured (%s); each needs its own T3 Code task: pass --tracker with one of them", sourceNames(w.Sources))
 				}
 				src := w.Sources[0]
 				text, err := prompt.Render("prompt", src.Settings.Prompt, w.Placeholders(src))
@@ -430,6 +439,8 @@ func renderIssuePrompt(ctx context.Context, out io.Writer, w *worker.Worker, que
 		}
 		for _, it := range items {
 			ok := strings.EqualFold(it.Ref, query) || (numErr == nil && it.Number == number)
+			// The first workflow of a tracker wins; --tracker picks another one.
+			ok = ok && !slices.ContainsFunc(matches, func(m match) bool { return m.it.ID == it.ID })
 			if ok && (repo == "" || strings.EqualFold(it.Repository, repo)) {
 				matches = append(matches, match{src, it})
 			}

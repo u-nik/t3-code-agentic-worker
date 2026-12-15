@@ -33,8 +33,14 @@ type Source struct {
 	draining bool
 }
 
-// Name returns the tracker's name.
-func (s *Source) Name() string { return s.Tracker.Name() }
+// Name returns the tracker's name, or tracker/workflow for a further
+// workflow of the tracker. Claims and sessions belong to it.
+func (s *Source) Name() string {
+	if s.Settings.Workflow != "" {
+		return s.Tracker.Name() + "/" + s.Settings.Workflow
+	}
+	return s.Tracker.Name()
+}
 
 // Worker runs the poll loop.
 type Worker struct {
@@ -334,6 +340,9 @@ func (w *Worker) startNext(ctx context.Context, q *queue, res *TickResult) (bool
 		if err := ctx.Err(); err != nil {
 			return false, err
 		}
+		if w.State.Has(it.ID) {
+			continue // another workflow with the same ready status took it
+		}
 		blocked, err := w.blocked(ctx, q.src, it)
 		if err != nil {
 			res.Failed = append(res.Failed, it.Ref)
@@ -631,7 +640,7 @@ func (w *Worker) start(ctx context.Context, src *Source, it tracker.Item) error 
 	if err != nil {
 		return err
 	}
-	if prev, ok := w.State.Previous(it.ID); ok && prev.Trackable && prev.Dispatcher == src.Dispatcher.Name() {
+	if prev, ok := w.State.Previous(src.Name(), it.ID); ok && prev.Trackable && prev.Dispatcher == src.Dispatcher.Name() {
 		req.Previous = prev.SessionID
 	}
 	// Finish pin + claim + dispatch + revert even if shutdown starts meanwhile.

@@ -111,27 +111,33 @@ func TestDurations(t *testing.T) {
 
 func TestValidate(t *testing.T) {
 	cases := map[string]string{
-		"github.owner":                        "github: {project: 1}\nstatuses: {ready: A, in_progress: B, question: C}\n",
-		"statuses.question":                   "github: {owner: a, project: 1}\nstatuses: {ready: A, in_progress: B}\n",
-		"cannot be shared":                    "github: {owner: a, project: 1}\nstatuses: {ready: A, in_progress: A, question: C}\n",
-		"lower_snake_case":                    "github: {owner: a, project: 1}\nstatuses: {ready: A, in_progress: B, question: C, In-Review: D}\n",
-		"dispatcher.type":                     minimal + "dispatcher: {type: carrier-pigeon}\n",
-		"provider and model":                  minimal + "dispatcher: {type: cli, cli: {provider: claudeAgent}}\n",
-		"needs dispatcher":                    minimal + "dispatcher: {type: cli, cli: {branch: x}}\n",
-		"poll_interval":                       minimal + "poll_interval: 1s\n",
-		"owner/name":                          minimal + "filters: {repositories: [backend]}\n",
-		"github or jira: required":            "statuses: {ready: A, in_progress: B, question: C}\n",
-		"jira.project: required":              "jira: {jql: x}\nstatuses: {ready: A, in_progress: B, question: C}\n",
-		"is not a project key":                "jira: {project: team-1}\nstatuses: {ready: A, in_progress: B, question: C}\n",
-		"must not contain ORDER BY":           "jira: {project: TEAM, jql: 'labels = a order by rank'}\nstatuses: {ready: A, in_progress: B, question: C}\n",
-		"jira.statuses.question: required":    minimal + "jira: {project: TEAM, statuses: {ready: A, in_progress: B}}\n",
-		"statuses.in_progress and jira.statu": minimal + "jira: {project: TEAM, statuses: {ready: Ready, in_progress: READY, question: C}}\n",
-		"jira.filters.repositories: not sup":  minimal + "jira: {project: TEAM, filters: {repositories: [a/b]}}\n",
-		"jira.concurrency: must not be neg":   minimal + "jira: {project: TEAM, concurrency: -1}\n",
-		"jira.dispatcher.cli: provider":       minimal + "jira: {project: TEAM, dispatcher: {type: cli, cli: {model: x}}}\n",
-		"field nope not found":                minimal + "jira: {project: TEAM, dispatcher: {nope: 1}}\n",
-		"statuses: required":                  "jira: {project: TEAM}\n",
-		"worker_id: \"My Mac\"":               minimal + "worker_id: My Mac\n",
+		"github.owner":                         "github: {project: 1}\nstatuses: {ready: A, in_progress: B, question: C}\n",
+		"statuses.question":                    "github: {owner: a, project: 1}\nstatuses: {ready: A, in_progress: B}\n",
+		"cannot be shared":                     "github: {owner: a, project: 1}\nstatuses: {ready: A, in_progress: A, question: C}\n",
+		"lower_snake_case":                     "github: {owner: a, project: 1}\nstatuses: {ready: A, in_progress: B, question: C, In-Review: D}\n",
+		"dispatcher.type":                      minimal + "dispatcher: {type: carrier-pigeon}\n",
+		"provider and model":                   minimal + "dispatcher: {type: cli, cli: {provider: claudeAgent}}\n",
+		"needs dispatcher":                     minimal + "dispatcher: {type: cli, cli: {branch: x}}\n",
+		"poll_interval":                        minimal + "poll_interval: 1s\n",
+		"owner/name":                           minimal + "filters: {repositories: [backend]}\n",
+		"github or jira: required":             "statuses: {ready: A, in_progress: B, question: C}\n",
+		"jira.project: required":               "jira: {jql: x}\nstatuses: {ready: A, in_progress: B, question: C}\n",
+		"is not a project key":                 "jira: {project: team-1}\nstatuses: {ready: A, in_progress: B, question: C}\n",
+		"must not contain ORDER BY":            "jira: {project: TEAM, jql: 'labels = a order by rank'}\nstatuses: {ready: A, in_progress: B, question: C}\n",
+		"jira.statuses.question: required":     minimal + "jira: {project: TEAM, statuses: {ready: A, in_progress: B}}\n",
+		"statuses.in_progress and jira.statu":  minimal + "jira: {project: TEAM, statuses: {ready: Ready, in_progress: READY, question: C}}\n",
+		"jira.filters.repositories: not sup":   minimal + "jira: {project: TEAM, filters: {repositories: [a/b]}}\n",
+		"jira.concurrency: must not be neg":    minimal + "jira: {project: TEAM, concurrency: -1}\n",
+		"jira.dispatcher.cli: provider":        minimal + "jira: {project: TEAM, dispatcher: {type: cli, cli: {model: x}}}\n",
+		"field nope not found":                 minimal + "jira: {project: TEAM, dispatcher: {nope: 1}}\n",
+		"statuses: required":                   "jira: {project: TEAM}\n",
+		"worker_id: \"My Mac\"":                minimal + "worker_id: My Mac\n",
+		"review.prompt: required":              "github: {owner: a, project: 1, workflows: {review: {dispatcher: {type: cli}}}}\nstatuses: {ready: A, in_progress: B, question: C}\n",
+		"its own T3 Code task":                 "github: {owner: a, project: 1, workflows: {review: {prompt: x}}}\nstatuses: {ready: A, in_progress: B, question: C}\n",
+		"workflow names must be lower_snake":   "github: {owner: a, project: 1, workflows: {Review: {prompt: x, dispatcher: {type: cli}}}}\nstatuses: {ready: A, in_progress: B, question: C}\n",
+		"workflows cannot be nested":           "github: {owner: a, project: 1, workflows: {r: {prompt: x, dispatcher: {type: cli}, workflows: {s: {}}}}}\nstatuses: {ready: A, in_progress: B, question: C}\n",
+		"field nope not found in type config.": "github: {owner: a, project: 1, workflows: {r: {nope: 1}}}\nstatuses: {ready: A, in_progress: B, question: C}\n",
+		"workflows.r.statuses.question: req":   "github: {owner: a, project: 1, workflows: {r: {prompt: x, dispatcher: {type: cli}, statuses: {ready: R, in_progress: P}}}}\nstatuses: {ready: A, in_progress: B, question: C}\n",
 	}
 	for want, content := range cases {
 		dir := t.TempDir()
@@ -249,6 +255,55 @@ dispatcher:
 	}
 	if _, ok := cfg.Dispatcher.CLI.Options["fast"]; ok || gh.Dispatcher.CLI.Branch != "" || gh.Dispatcher.Webhook.URLEnv != "T3AW_WEBHOOK_URL" {
 		t.Errorf("an override must not leak into the shared settings: %+v", gh.Dispatcher)
+	}
+}
+
+func TestWorkflows(t *testing.T) {
+	dir := t.TempDir()
+	path := write(t, dir, FileName, `
+github:
+  owner: acme
+  project: 3
+  concurrency: 2
+  workflows:
+    review:
+      statuses: {ready: In Review, in_progress: Reviewing, question: Needs Info, approved: Approved}
+      prompt: "Review {{.issue.title}}"
+      dispatcher:
+        type: cli
+        cli: {provider: p, model: m}
+statuses: {ready: Ready, in_progress: In Progress, question: Needs Info, review: In Review}
+filters: {labels: [agent]}
+`)
+	// A workflow in the local file is merged into the committed one.
+	write(t, dir, LocalFileName, "github:\n  workflows:\n    review:\n      enabled: false\n      dispatcher:\n        cli: {options: {effort: high}}\n")
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := len(cfg.Trackers()); n != 2 {
+		t.Fatalf("trackers = %d", n)
+	}
+	main, _ := cfg.Tracker(TrackerGitHub)
+	r, ok := cfg.Tracker("github/review")
+	if !ok || r.Tracker != TrackerGitHub || r.Workflow != "review" || r.Enabled {
+		t.Fatalf("review = %+v", r)
+	}
+	if r.Prompt != "Review {{.issue.title}}" || r.ResumePrompt != DefaultResumePrompts[TrackerGitHub] || r.Statuses[RoleReady] != "In Review" {
+		t.Errorf("review settings: %+v", r)
+	}
+	if r.Concurrency != 2 || r.Filters.Labels[0] != "agent" || r.Dispatcher.CLI.Title != DefaultTitles[TrackerGitHub] {
+		t.Errorf("review must inherit the tracker's settings: %+v", r)
+	}
+	if d := r.Dispatcher; d.Type != DispatcherCLI || d.CLI.Model != "m" || d.CLI.Options["effort"] != "high" {
+		t.Errorf("review dispatcher: %+v", d)
+	}
+	if main.Dispatcher.Type != DispatcherWebhook || main.Prompt != DefaultPrompts[TrackerGitHub] || !main.Enabled {
+		t.Errorf("the workflow must not leak into the main one: %+v", main)
+	}
+	want := []string{"In Progress", "Needs Info", "Ready", "In Review", "Approved", "Reviewing"}
+	if got := cfg.StatusNames(TrackerGitHub); strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Errorf("status names = %v", got)
 	}
 }
 
