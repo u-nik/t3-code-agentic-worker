@@ -246,10 +246,11 @@ github:
 - Logs, `validate` and `status` name a workflow `<tracker>/<name>`, for example `github/review`. `--tracker github/review` selects it, `--tracker github` only the main workflow.
 - All workflows share the `concurrency` slots. An item is in one session at a time: with the `cli` dispatcher the review starts once the main workflow's thread is idle. `t3aw` cannot see a webhook session, so there the next workflow starts as soon as the status changes: let the agent change the status as its last step.
 - Every workflow continues its own last thread of an item (`cli` dispatcher). When the review asks for changes, the main workflow's thread continues; when the item is back in review, the review's thread continues. A workflow whose thread title another workflow of the tracker already uses gets its name in front (`review: #12 …`), so that it does not continue the other workflow's thread when the item's branch exists.
-- With the webhook dispatcher, every workflow needs its own T3 Code task and URL (`t3aw prompt --t3-task --tracker github/review`). `t3aw` refuses two enabled workflows of a tracker that post to the same URL, also when an unset `url_env` falls back to an inherited `url`. A disabled workflow may use the inherited URL until its task exists.
+- With the webhook dispatcher, every workflow needs its own T3 Code task and URL (`t3aw prompt --t3-task --tracker github/review`). `t3aw` refuses two enabled workflows of a tracker that post to the same URL, also when an unset `url_env` falls back to an inherited `url`. A disabled workflow may use the inherited URL until its task exists, but `--tracker` does not run it that way.
+- A work item stays claimed by the workflow that started it until that workflow runs again and releases it. `t3aw run` warns about such claims of workflows it does not run, and `t3aw status` lists them as not watched.
 - The [pin](#several-workers) covers all workflows: the worker that started an item also runs its other workflows.
 - A GitHub account cannot approve or request changes on its own pull request, hence `gh pr review --comment` in the example.
-- Jira: `t3aw` polls the statuses of all workflows, so a work item in a status of another workflow keeps its threads. The statuses of every enabled workflow must exist, also when `--tracker` selects only one of them.
+- Jira: `t3aw` polls the statuses of all workflows, so a work item in a status of another workflow keeps its threads. The statuses of every enabled or selected workflow must exist, also when `--tracker` selects only one of them.
 - A workflow in `agentic-worker.local.yaml` is merged into the one of the same name, for example to set its webhook `url`.
 
 ### How sessions are counted

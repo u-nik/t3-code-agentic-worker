@@ -584,7 +584,8 @@ func (c *Config) Validate() error {
 			if strings.TrimSpace(wo.Prompt) == "" {
 				add("%s.prompt: required (the built-in prompt is the main workflow's)", key)
 			}
-			if i := slices.IndexFunc(earlier, func(e TrackerSettings) bool { return sameWebhook(ws, e) }); i >= 0 {
+			// A disabled workflow may keep the inherited URL until its task exists.
+			if i := slices.IndexFunc(earlier, func(e TrackerSettings) bool { return ws.Enabled && e.Enabled && SameWebhook(ws, e) }); i >= 0 {
 				add("%s.dispatcher.webhook: set url_env or url of its own, %s posts there; every workflow needs its own T3 Code task", key, earlier[i].Name)
 			}
 			if slices.ContainsFunc(earlier, func(e TrackerSettings) bool { return e.Dispatcher.CLI.Title == ws.Dispatcher.CLI.Title }) {
@@ -603,12 +604,11 @@ func (c *Config) Validate() error {
 	return nil
 }
 
-// sameWebhook reports whether two enabled workflows post to the same
-// webhook URL, as configured or as resolved from the environment. A
-// disabled workflow may wait for its own T3 Code task.
-func sameWebhook(a, b TrackerSettings) bool {
+// SameWebhook reports whether two workflows post to the same webhook URL,
+// as configured or as resolved from the environment.
+func SameWebhook(a, b TrackerSettings) bool {
 	d, e := a.Dispatcher, b.Dispatcher
-	if !a.Enabled || !b.Enabled || d.Type != DispatcherWebhook || e.Type != DispatcherWebhook {
+	if d.Type != DispatcherWebhook || e.Type != DispatcherWebhook {
 		return false
 	}
 	if d.Webhook.URL == e.Webhook.URL && d.Webhook.URLEnv == e.Webhook.URLEnv {
@@ -778,12 +778,12 @@ func sortedKeys(m map[string]string) []string {
 // further workflows by name. It is filled by Validate (and Load).
 func (c *Config) Trackers() []TrackerSettings { return c.trackers }
 
-// StatusNames returns the status names of every enabled workflow of a
-// tracker.
-func (c *Config) StatusNames(tracker string) []string {
+// StatusNames returns the status names of the enabled workflows of a
+// tracker and of the selected ones (by name), enabled or not.
+func (c *Config) StatusNames(tracker string, selected ...string) []string {
 	var names []string
 	for _, t := range c.trackers {
-		if t.Tracker == tracker && t.Enabled {
+		if t.Tracker == tracker && (t.Enabled || slices.Contains(selected, t.Name)) {
 			for _, role := range t.RoleNames() {
 				if !slices.Contains(names, t.Statuses[role]) {
 					names = append(names, t.Statuses[role])

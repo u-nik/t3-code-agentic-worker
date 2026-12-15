@@ -152,6 +152,15 @@ func (g *globals) selectTrackers(cfg *config.Config) ([]config.TrackerSettings, 
 			return nil, fmt.Errorf("--tracker %s: not configured in %s (configured: %s)", name, cfg.Path, strings.Join(configured(cfg), ", "))
 		}
 	}
+	// Validate allows a disabled workflow the main workflow's webhook; one
+	// selected here runs.
+	for i, a := range out {
+		for _, b := range out[:i] {
+			if a.Tracker == b.Tracker && config.SameWebhook(a, b) {
+				return nil, fmt.Errorf("--tracker %s: posts to the webhook of %s; set its own url_env or url in %s first", a.Name, b.Name, cfg.Path)
+			}
+		}
+	}
 	return out, nil
 }
 
@@ -173,11 +182,15 @@ func (g *globals) setup(ctx context.Context, log *slog.Logger) (*env, error) {
 		return nil, err
 	}
 	e := &env{cfg: cfg, log: log}
+	var names []string
+	for _, ts := range selected {
+		names = append(names, ts.Name)
+	}
 	for _, ts := range selected {
 		// ponytail: every workflow opens and polls its tracker on its own, so a
 		// review workflow doubles the tracker calls; share one Items call per
 		// tracker and poll if API limits bite.
-		t, err := openTracker(ctx, cfg, ts, g.userAgent())
+		t, err := openTracker(ctx, cfg, ts, cfg.StatusNames(ts.Tracker, names...), g.userAgent())
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", ts.Name, err)
 		}
@@ -186,8 +199,9 @@ func (g *globals) setup(ctx context.Context, log *slog.Logger) (*env, error) {
 	return e, nil
 }
 
-// openTracker creates the plugin of a configured tracker.
-func openTracker(ctx context.Context, cfg *config.Config, ts config.TrackerSettings, ua string) (tracker.Tracker, error) {
+// openTracker creates the plugin of a configured tracker. others are the
+// status names of the tracker's workflows that are polled too (Jira).
+func openTracker(ctx context.Context, cfg *config.Config, ts config.TrackerSettings, others []string, ua string) (tracker.Tracker, error) {
 	switch ts.Tracker {
 	case config.TrackerGitHub:
 		gh := cfg.GitHub
@@ -199,7 +213,7 @@ func openTracker(ctx context.Context, cfg *config.Config, ts config.TrackerSetti
 		j := cfg.Jira
 		return jira.Open(ctx, jira.Options{
 			Project: j.Project, JQL: j.JQL, OrderBy: j.OrderBy, Site: j.Site,
-			Command: j.Command, Timeout: j.Timeout.Duration, Statuses: ts.Statuses, Others: cfg.StatusNames(ts.Tracker), Run: jiraRun,
+			Command: j.Command, Timeout: j.Timeout.Duration, Statuses: ts.Statuses, Others: others, Run: jiraRun,
 		})
 	}
 	return nil, fmt.Errorf("unknown tracker %q", ts.Tracker)

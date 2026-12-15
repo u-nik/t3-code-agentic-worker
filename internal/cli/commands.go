@@ -259,14 +259,15 @@ func newStatusCmd(g *globals) *cobra.Command {
 			}
 			fmt.Fprintf(out, "Sessions started by t3aw: %d of %d\n", w.Running(), e.cfg.Concurrency)
 			tw := tabwriter.NewWriter(out, 0, 2, 2, ' ', 0)
-			for _, src := range w.Sources {
-				for _, c := range w.Claims(src) {
-					status, ok := statusOf[c.ItemID]
-					if !ok {
-						status = "(not on board)"
-					}
-					fmt.Fprintf(tw, "  %s\t%s\t%s\tsince %s\n", c.IssueRef, status, c.SessionID, c.ClaimedAt.Local().Format("2006-01-02 15:04"))
+			for _, c := range w.State.Claims() {
+				status, ok := statusOf[c.ItemID]
+				if _, watched := w.Source(c.TrackerName()); !watched {
+					// It blocks the item until its workflow runs again.
+					status = fmt.Sprintf("(%s is not watched)", c.TrackerName())
+				} else if !ok {
+					status = "(not on board)"
 				}
+				fmt.Fprintf(tw, "  %s\t%s\t%s\tsince %s\n", c.IssueRef, status, c.SessionID, c.ClaimedAt.Local().Format("2006-01-02 15:04"))
 			}
 			_ = tw.Flush()
 			queue := interleave(ready)

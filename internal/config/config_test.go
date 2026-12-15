@@ -315,10 +315,14 @@ github:
 	if main.Dispatcher.Type != DispatcherWebhook || main.Prompt != DefaultPrompts[TrackerGitHub] || !main.Enabled {
 		t.Errorf("the workflow must not leak into the main one: %+v", main)
 	}
-	// The review is disabled: its statuses are not polled.
+	// The review is disabled: its statuses are polled only when it is selected.
 	want := []string{"In Progress", "Needs Info", "Ready", "In Review"}
 	if got := cfg.StatusNames(TrackerGitHub); strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Errorf("status names = %v", got)
+	}
+	want = append(want, "Approved", "Reviewing")
+	if got := cfg.StatusNames(TrackerGitHub, "github/review"); strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Errorf("status names with the review selected = %v", got)
 	}
 }
 

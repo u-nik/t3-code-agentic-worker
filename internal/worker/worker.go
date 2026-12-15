@@ -168,6 +168,12 @@ func (w *Worker) Run(ctx context.Context) error {
 	}
 	w.Log.Info("worker started", "concurrency", w.Config.Concurrency,
 		"interval", w.Config.PollInterval.String(), "state", w.State.Path(), "dry_run", w.DryRun)
+	for _, c := range w.State.Claims() {
+		if _, ok := w.Source(c.TrackerName()); !ok {
+			w.Log.Warn("work item claimed by a tracker or workflow that is not running; no other workflow takes it until that one runs again and releases it",
+				"issue", c.IssueRef, "tracker", c.TrackerName())
+		}
+	}
 	ticker := time.NewTicker(w.Config.PollInterval.Duration)
 	defer ticker.Stop()
 	for {

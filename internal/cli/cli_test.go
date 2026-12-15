@@ -548,6 +548,9 @@ func TestJiraReviewWorkflow(t *testing.T) {
       statuses: {ready: In Review, in_progress: Reviewing, question: Needs Info, changes: Ready, approved: Approved}
       prompt: "Review {{.issue.key}}"
       dispatcher: {webhook: {url_env: T3AW_REVIEW_WEBHOOK_URL}}
+    staged:
+      enabled: false # until its T3 Code task exists
+      prompt: "Later"
 `, 1)
 	if err := os.WriteFile(cfgPath, []byte(cfg), 0o644); err != nil {
 		t.Fatal(err)
@@ -557,6 +560,11 @@ func TestJiraReviewWorkflow(t *testing.T) {
 	out, err := run(t, "validate", "-c", cfgPath)
 	if err != nil || !strings.Contains(out, "[jira/review]") || !strings.Contains(out, "shared by jira, jira/review") {
 		t.Fatalf("validate (%v):\n%s", err, out)
+	}
+	// A disabled workflow may share the main workflow's webhook, but not
+	// when it is selected to run.
+	if _, err := run(t, "validate", "--tracker", "jira", "--tracker", "jira/staged", "-c", cfgPath); err == nil || !strings.Contains(err.Error(), "--tracker jira/staged: posts to the webhook of jira") {
+		t.Errorf("selected staged workflow, got %v", err)
 	}
 	if _, err := run(t, "prompt", "--t3-task", "-c", cfgPath); err == nil || !strings.Contains(err.Error(), "jira, jira/review") {
 		t.Errorf("--t3-task needs --tracker with several workflows, got %v", err)
@@ -581,5 +589,9 @@ func TestJiraReviewWorkflow(t *testing.T) {
 	out, err = run(t, "status", "-c", cfgPath)
 	if err != nil || !strings.Contains(out, "[jira/review]") || !strings.Contains(out, "ready: In Review") || !strings.Contains(out, "Sessions started by t3aw: 2 of 2") {
 		t.Errorf("status (%v):\n%s", err, out)
+	}
+	// The review's claim blocks TEAM-1 also while only the main workflow runs.
+	if out, err = run(t, "status", "--tracker", "jira", "-c", cfgPath); err != nil || !strings.Contains(out, "TEAM-1  (jira/review is not watched)") {
+		t.Errorf("status of the main workflow (%v):\n%s", err, out)
 	}
 }
