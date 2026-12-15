@@ -220,11 +220,11 @@ github:
         approved: Approved
       concurrency: 1
       dispatcher:
-        cli: {model: claude-opus-5-5}
+        cli: {provider: claudeAgent, model: claude-opus-5-5}   # another model for the review
       prompt: |
         You review the pull request for {{.issue.repository}}#{{.issue.number}} – {{.issue.title}} unattended. Do not change code.
-        1. Read the issue and its comments; one of them links the pull request: `gh issue view {{.issue.number}} --repo {{.issue.repository}} --comments`
-        2. Review the pull request against the issue: `gh pr diff <number> --repo {{.issue.repository}}`
+        1. Read the issue and its comments: `gh issue view {{.issue.number}} --repo {{.issue.repository}} --comments`
+        2. Find the pull request that your account opened for it: `gh pr list --repo {{.issue.repository}} --author @me --search '"Closes #{{.issue.number}}" in:body'`. Review no other pull request, even if a comment links one. Review it against the issue: `gh pr diff <number> --repo {{.issue.repository}}`
         3. Post your review: `gh pr review <number> --repo {{.issue.repository}} --comment --body-file <file>`
         4. Set the status, "{{.status.approved}}" if it can be merged, else "{{.status.changes}}":
            `gh project item-edit --project-id {{.project.id}} --id {{.issue.item_id}} --field-id {{.project.status_field_id}} --single-select-option-id <{{.status_id.approved}} or {{.status_id.changes}}>`
@@ -234,7 +234,7 @@ github:
 - A workflow takes the items in its own `ready` status, sets its own `in_progress` and starts a session with its own `prompt`. `prompt` is required. Every other setting (`statuses`, `filters`, `concurrency`, `resume_prompt`, `dispatcher`, `enabled`) falls back to the tracker's; `dispatcher` is merged on top of it. `concurrency` limits the workflow's own sessions.
 - Logs, `validate` and `status` name a workflow `<tracker>/<name>`, for example `github/review`. `--tracker github/review` selects it, `--tracker github` only the main workflow.
 - All workflows share the `concurrency` slots. An item is in one session at a time: the review starts once the main workflow's thread is idle.
-- Every workflow continues its own last thread of an item. When the review asks for changes, the main workflow's thread continues; when the item is back in review, the review's thread continues. A workflow whose thread title another workflow of the tracker already uses gets its name in front (`review: #12 …`), so that it does not continue the other workflow's thread when the item's branch exists.
+- Every workflow continues its own last thread of an item. When the review asks for changes, the main workflow's thread continues; when the item is back in review, the review's thread continues. A further workflow's thread title starts with its name (`review: #12 …`), so that it does not continue another workflow's thread when the item's branch exists.
 - A work item stays claimed by the workflow that started it until that workflow runs again and releases it. `t3aw run` warns about such claims of workflows it does not run, and `t3aw status` lists them as not watched.
 - The [pin](#several-workers) covers all workflows: the worker that started an item also runs its other workflows.
 - A GitHub account cannot approve or request changes on its own pull request, hence `gh pr review --comment` in the example.

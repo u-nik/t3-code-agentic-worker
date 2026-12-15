@@ -312,8 +312,7 @@ github:
 }
 
 func TestWorkflowTitles(t *testing.T) {
-	// A workflow whose thread title another workflow of the tracker already
-	// uses gets its name in front.
+	// A workflow's thread title starts with its name.
 	path := write(t, t.TempDir(), FileName, `
 statuses: {ready: Ready, in_progress: In Progress, question: Needs Info}
 dispatcher: {type: cli, cli: {provider: p, model: m}}
@@ -332,7 +331,7 @@ github:
 	for name, want := range map[string]string{
 		"github":   DefaultTitles[TrackerGitHub],
 		"github/a": "a: " + DefaultTitles[TrackerGitHub],
-		"github/b": "Check {{.issue.ref}}",
+		"github/b": "b: Check {{.issue.ref}}",
 		"github/c": "c: Check {{.issue.ref}}",
 	} {
 		if ts, _ := cfg.Tracker(name); ts.Dispatcher.CLI.Title != want {
@@ -340,7 +339,7 @@ github:
 		}
 	}
 
-	// The prefix must not make the title match another one.
+	// The prefix must not make the title match the main workflow's.
 	path = write(t, t.TempDir(), FileName, `
 statuses: {ready: Ready, in_progress: In Progress, question: Needs Info}
 dispatcher: {type: cli, cli: {provider: p, model: m, title: "review: Shared"}}
@@ -356,7 +355,7 @@ github:
 	}
 	for name, want := range map[string]string{
 		"github":        "review: Shared",
-		"github/a":      "Shared",
+		"github/a":      "a: Shared",
 		"github/review": "review: review: Shared",
 	} {
 		if ts, _ := cfg.Tracker(name); ts.Dispatcher.CLI.Title != want {

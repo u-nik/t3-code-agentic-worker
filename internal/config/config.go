@@ -539,7 +539,6 @@ func (c *Config) Validate() error {
 		}
 		c.validateTracker(name, o, ts, add)
 		c.trackers = append(c.trackers, ts)
-		earlier := []TrackerSettings{ts} // workflows a new one must not share a thread title with
 		for _, wf := range slices.Sorted(maps.Keys(o.Workflows)) {
 			key := name + ".workflows." + wf
 			wo := o.Workflows[wf]
@@ -557,13 +556,14 @@ func (c *Config) Validate() error {
 			if strings.TrimSpace(wo.Prompt) == "" {
 				add("%s.prompt: required (the built-in prompt is the main workflow's)", key)
 			}
-			// Its own title keeps the CLI from continuing another workflow's
-			// thread when the item's branch exists. The prefix itself may
-			// match another title, hence the loop; it ends as the title grows.
-			for slices.ContainsFunc(earlier, func(e TrackerSettings) bool { return e.Dispatcher.CLI.Title == ws.Dispatcher.CLI.Title }) {
+			// Its name in front of the thread title keeps the CLI from
+			// continuing another workflow's thread when the item's branch
+			// exists, whatever other workflows come and go. Only a main title
+			// that starts with it can match, hence the loop.
+			ws.Dispatcher.CLI.Title = wf + ": " + ws.Dispatcher.CLI.Title
+			for ws.Dispatcher.CLI.Title == ts.Dispatcher.CLI.Title {
 				ws.Dispatcher.CLI.Title = wf + ": " + ws.Dispatcher.CLI.Title
 			}
-			earlier = append(earlier, ws)
 			c.validateTracker(key, wo, ws, add)
 			c.trackers = append(c.trackers, ws)
 		}
