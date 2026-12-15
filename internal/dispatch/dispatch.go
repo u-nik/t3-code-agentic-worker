@@ -46,6 +46,11 @@ type Dispatcher interface {
 type SessionState struct {
 	Status string
 	Active bool
+	// Limited is true when the last run stopped at a usage or rate limit of
+	// the session's provider.
+	Limited bool
+	// Error is the last run's error message, if it failed.
+	Error string
 }
 
 // SessionTracker reports the state of sessions it started.

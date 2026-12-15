@@ -197,6 +197,27 @@ func TestCLISessionState(t *testing.T) {
 	}
 }
 
+func TestCLISessionLimited(t *testing.T) {
+	cases := map[string]bool{
+		`{"thread":{"status":"failed"},"error":"Claude API rate limit reached. Try again later."}`: true,
+		`{"thread":{"status":"failed"},"error":"You've hit your usage limit."}`:                    true,
+		`{"thread":{"status":"failed"},"error":"exit status 1"}`:                                   false,
+		`{"thread":{"status":"completed"},"error":null}`:                                           false,
+	}
+	for out, limited := range cases {
+		var calls []call
+		c := NewCLI(CLI{Command: "t3", Timeout: time.Second})
+		c.run = fakeRun(&calls, out, nil)
+		st, err := c.SessionState(context.Background(), "th-1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if st.Limited != limited || st.Active {
+			t.Errorf("%s: limited = %v, active = %v", out, st.Limited, st.Active)
+		}
+	}
+}
+
 func TestResolveCommand(t *testing.T) {
 	home := t.TempDir()
 	empty := t.TempDir()
