@@ -385,6 +385,42 @@ func TestTrackedSessionEnded(t *testing.T) {
 	}
 }
 
+func TestUsageLimitPausesTracker(t *testing.T) {
+	board := &fakeBoard{items: []github.Item{issue("a", 1, "Ready"), issue("b", 2, "Ready")}}
+	d := trackingDispatcher{&fakeDispatcher{trackOK: true, sessions: map[string]dispatch.SessionState{}}}
+	w := newWorker(t, "concurrency: 1\n", board, nil, d)
+	now := time.Now()
+	w.Now = func() time.Time { return now }
+	if res, _ := w.Tick(context.Background()); !reflect.DeepEqual(res.Started, []string{"acme/app#1"}) {
+		t.Fatalf("started %v", res.Started)
+	}
+
+	// The thread stops at a usage limit: a goes back to ready, not to
+	// Blocked, and b does not start on the same provider.
+	d.sessions["s-acme/app#1"] = dispatch.SessionState{Status: "failed", Limited: true, Error: "Claude API rate limit reached."}
+	res, _ := w.Tick(context.Background())
+	if !reflect.DeepEqual(res.Released, []string{"acme/app#1"}) || len(res.Started) != 0 {
+		t.Fatalf("released %v started %v", res.Released, res.Started)
+	}
+	if last := board.sets[len(board.sets)-1]; last != "a=Ready" {
+		t.Errorf("issue must go back to ready, sets = %v", board.sets)
+	}
+	now = now.Add(limitPause - time.Minute)
+	if res, _ := w.Tick(context.Background()); len(res.Started) != 0 {
+		t.Fatalf("started %v during the pause", res.Started)
+	}
+
+	// After the pause, a continues in its thread.
+	delete(d.sessions, "s-acme/app#1")
+	now = now.Add(2 * time.Minute)
+	if res, _ := w.Tick(context.Background()); !reflect.DeepEqual(res.Started, []string{"acme/app#1"}) {
+		t.Fatalf("started %v", res.Started)
+	}
+	if prev := d.reqs[len(d.reqs)-1].Previous; prev != "s-acme/app#1" {
+		t.Errorf("previous = %q, want the limited thread", prev)
+	}
+}
+
 func TestSlotHeldWhileThreadActive(t *testing.T) {
 	board := &fakeBoard{items: []github.Item{issue("a", 1, "Ready"), issue("b", 2, "Ready")}}
 	d := trackingDispatcher{&fakeDispatcher{trackOK: true, sessions: map[string]dispatch.SessionState{}}}

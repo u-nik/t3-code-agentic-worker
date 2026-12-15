@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -249,7 +250,16 @@ type thread struct {
 	PendingRequestCount int    `json:"pendingRequestCount"`
 	Archived            bool   `json:"archived"`
 	Branch              string `json:"branch"`
+	// Error is the latest run's error, from the top level of the output.
+	Error string `json:"-"`
 }
+
+// limitError matches the error of a run that a usage or rate limit of its
+// provider stopped, such as "Claude API rate limit reached. Try again later."
+//
+// ponytail: matches the message, as `t3 thread show --json` has no error
+// class; use lastErrorClass once T3 exposes it (pingdotgg/t3code#35270).
+var limitError = regexp.MustCompile(`(?i)rate.?limit|usage limit|hit your .*limit|quota|too many requests`)
 
 func (c *CLI) show(ctx context.Context, id string) (thread, error) {
 	args := []string{"thread", "show", "--json", "--messages", "1"}
@@ -266,10 +276,12 @@ func (c *CLI) show(ctx context.Context, id string) (thread, error) {
 	}
 	var res struct {
 		Thread thread `json:"thread"`
+		Error  string `json:"error"`
 	}
 	if err := json.Unmarshal(lastJSON(out), &res); err != nil || res.Thread.Status == "" {
 		return thread{}, fmt.Errorf("%s thread show: unexpected output: %s", c.Command, truncate(string(out), 300))
 	}
+	res.Thread.Error = res.Error
 	return res.Thread, nil
 }
 
@@ -279,7 +291,12 @@ func (c *CLI) SessionState(ctx context.Context, id string) (SessionState, error)
 	if err != nil {
 		return SessionState{}, err
 	}
-	return SessionState{Status: th.Status, Active: activeStatuses[th.Status] || th.PendingRequestCount > 0}, nil
+	return SessionState{
+		Status:  th.Status,
+		Active:  activeStatuses[th.Status] || th.PendingRequestCount > 0,
+		Limited: limitError.MatchString(th.Error),
+		Error:   th.Error,
+	}, nil
 }
 
 // t3 runs the t3 CLI with the configured timeout.
