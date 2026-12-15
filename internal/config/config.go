@@ -566,7 +566,7 @@ func (c *Config) Validate() error {
 		}
 		c.validateTracker(name, o, ts, add)
 		c.trackers = append(c.trackers, ts)
-		hooks := []TrackerSettings{ts} // workflows checked for a shared webhook
+		earlier := []TrackerSettings{ts} // workflows a new one must not share a task or title with
 		for _, wf := range slices.Sorted(maps.Keys(o.Workflows)) {
 			key := name + ".workflows." + wf
 			wo := o.Workflows[wf]
@@ -584,15 +584,15 @@ func (c *Config) Validate() error {
 			if strings.TrimSpace(wo.Prompt) == "" {
 				add("%s.prompt: required (the built-in prompt is the main workflow's)", key)
 			}
-			if i := slices.IndexFunc(hooks, func(h TrackerSettings) bool { return sameWebhook(ws, h) }); i >= 0 {
-				add("%s.dispatcher.webhook: set url_env or url of its own, %s posts there; every workflow needs its own T3 Code task", key, hooks[i].Name)
+			if i := slices.IndexFunc(earlier, func(e TrackerSettings) bool { return sameWebhook(ws, e) }); i >= 0 {
+				add("%s.dispatcher.webhook: set url_env or url of its own, %s posts there; every workflow needs its own T3 Code task", key, earlier[i].Name)
 			}
-			hooks = append(hooks, ws)
-			if ws.Dispatcher.CLI.Title == ts.Dispatcher.CLI.Title {
-				// Its own title keeps the CLI from continuing the main
+			if slices.ContainsFunc(earlier, func(e TrackerSettings) bool { return e.Dispatcher.CLI.Title == ws.Dispatcher.CLI.Title }) {
+				// Its own title keeps the CLI from continuing another
 				// workflow's thread when the item's branch exists.
 				ws.Dispatcher.CLI.Title = wf + ": " + ws.Dispatcher.CLI.Title
 			}
+			earlier = append(earlier, ws)
 			c.validateTracker(key, wo, ws, add)
 			c.trackers = append(c.trackers, ws)
 		}

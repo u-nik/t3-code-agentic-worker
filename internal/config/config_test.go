@@ -322,6 +322,36 @@ github:
 	}
 }
 
+func TestWorkflowTitles(t *testing.T) {
+	// A workflow whose thread title another workflow of the tracker already
+	// uses gets its name in front.
+	path := write(t, t.TempDir(), FileName, `
+statuses: {ready: Ready, in_progress: In Progress, question: Needs Info}
+dispatcher: {type: cli, cli: {provider: p, model: m}}
+github:
+  owner: acme
+  project: 3
+  workflows:
+    a: {prompt: x}
+    b: {prompt: x, dispatcher: {cli: {title: "Check {{.issue.ref}}"}}}
+    c: {prompt: x, dispatcher: {cli: {title: "Check {{.issue.ref}}"}}}
+`)
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]string{
+		"github":   DefaultTitles[TrackerGitHub],
+		"github/a": "a: " + DefaultTitles[TrackerGitHub],
+		"github/b": "Check {{.issue.ref}}",
+		"github/c": "c: Check {{.issue.ref}}",
+	} {
+		if ts, _ := cfg.Tracker(name); ts.Dispatcher.CLI.Title != want {
+			t.Errorf("%s: title %q, want %q", name, ts.Dispatcher.CLI.Title, want)
+		}
+	}
+}
+
 func TestHostWorkerID(t *testing.T) {
 	cases := map[string]string{
 		"Niklass-MacBook-Pro.local": "niklass-macbook-pro",
