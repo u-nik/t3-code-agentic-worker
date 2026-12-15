@@ -591,13 +591,6 @@ func (w *Worker) data(src *Source, it tracker.Item, body string) prompt.Data {
 	return prompt.New(t.Name(), t.ProjectData(), t.IssueData(it, body), t.Statuses(), w.Info)
 }
 
-// Placeholders returns the template data for the prompt of a T3 Code webhook
-// task: issue fields are webhook placeholders.
-func (w *Worker) Placeholders(src *Source) prompt.Data {
-	t := src.Tracker
-	return prompt.New(t.Name(), t.ProjectData(), prompt.PlaceholderIssue(t.IssueFields()), t.Statuses(), w.Info)
-}
-
 // Request renders the dispatch request for an item.
 func (w *Worker) Request(ctx context.Context, src *Source, it tracker.Item) (dispatch.Request, error) {
 	body, err := src.Tracker.Body(ctx, it)
@@ -622,7 +615,6 @@ func (w *Worker) Request(ctx context.Context, src *Source, it tracker.Item) (dis
 		return dispatch.Request{}, err
 	}
 	return dispatch.Request{
-		DispatchID:   fmt.Sprintf("%s:%d", it.ID, w.now().Unix()),
 		Data:         data,
 		Prompt:       text,
 		Title:        title,

@@ -65,7 +65,7 @@ Preview it with ` + "`t3aw prompt --issue <KEY-123>`" + `.`,
 }
 
 const resumeDocs = `Sent instead of the prompt when a work item comes back to the ready status
-and continues in its earlier session (dispatcher cli). Same data as the prompt.`
+and continues in its earlier session. Same data as the prompt.`
 
 // lf normalizes line endings, in case the embedded files were checked out
 // with CRLF (Git on Windows).

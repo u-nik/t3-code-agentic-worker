@@ -19,7 +19,5 @@ github:
   # workflows:
   #   review:
   #     statuses: {ready: In Review, in_progress: Reviewing, …}   # its own (README: Workflows)
-  #     dispatcher:
-  #       webhook: {url_env: T3AW_REVIEW_WEBHOOK_URL}   # every workflow needs its own T3 Code task
   #     prompt: |
   #       Review the pull request of …, then set "{{.status.approved}}" or "{{.status.changes}}".

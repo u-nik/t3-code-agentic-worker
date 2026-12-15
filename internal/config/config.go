@@ -30,9 +30,8 @@ const (
 	// TrackerJira watches a Jira project through the Atlassian CLI (acli).
 	TrackerJira = "jira"
 
-	// DispatcherWebhook starts sessions through a T3 Code webhook trigger.
-	DispatcherWebhook = "webhook"
-	// DispatcherCLI starts sessions through `t3 thread start`.
+	// DispatcherCLI starts sessions through `t3 thread start`, the only
+	// dispatcher.
 	DispatcherCLI = "cli"
 
 	// Status roles the worker itself relies on.
@@ -295,21 +294,12 @@ type Filters struct {
 	ExcludeLabels []string `yaml:"exclude_labels"`
 }
 
-// Dispatcher selects how a T3 Code session is started.
+// Dispatcher configures how a T3 Code session is started. Type is "" or
+// "cli"; both start sessions with the t3 CLI, but only "cli" is an explicit
+// choice (see TypeSet).
 type Dispatcher struct {
-	Type    string  `yaml:"type"`
-	Webhook Webhook `yaml:"webhook"`
-	CLI     CLI     `yaml:"cli"`
-}
-
-// Webhook configures the T3 Code webhook trigger.
-type Webhook struct {
-	URL             string            `yaml:"url"`
-	URLEnv          string            `yaml:"url_env"`
-	SecretEnv       string            `yaml:"secret_env"`
-	SignatureHeader string            `yaml:"signature_header"`
-	Headers         map[string]string `yaml:"headers"`
-	Timeout         Duration          `yaml:"timeout"`
+	Type string `yaml:"type"`
+	CLI  CLI    `yaml:"cli"`
 }
 
 // CLI configures `t3 thread start`.
@@ -467,22 +457,6 @@ func (c *Config) ApplyDefaults() {
 }
 
 func (d *Dispatcher) applyDefaults() {
-	if d.Type == "" {
-		d.Type = DispatcherWebhook
-	}
-	w := &d.Webhook
-	if w.URLEnv == "" {
-		w.URLEnv = "T3AW_WEBHOOK_URL"
-	}
-	if w.SecretEnv == "" {
-		w.SecretEnv = "T3AW_WEBHOOK_SECRET"
-	}
-	if w.SignatureHeader == "" {
-		w.SignatureHeader = "X-T3AW-Signature-256"
-	}
-	if w.Timeout.Duration == 0 {
-		w.Timeout.Duration = 15 * time.Second
-	}
 	cli := &d.CLI
 	if cli.Command == "" {
 		cli.Command = "t3"
@@ -494,7 +468,6 @@ func (d *Dispatcher) applyDefaults() {
 
 // clone returns a copy that shares no maps with d.
 func (d Dispatcher) clone() Dispatcher {
-	d.Webhook.Headers = maps.Clone(d.Webhook.Headers)
 	d.CLI.Options = maps.Clone(d.CLI.Options)
 	return d
 }
@@ -566,7 +539,7 @@ func (c *Config) Validate() error {
 		}
 		c.validateTracker(name, o, ts, add)
 		c.trackers = append(c.trackers, ts)
-		earlier := []TrackerSettings{ts} // workflows a new one must not share a task or title with
+		earlier := []TrackerSettings{ts} // workflows a new one must not share a thread title with
 		for _, wf := range slices.Sorted(maps.Keys(o.Workflows)) {
 			key := name + ".workflows." + wf
 			wo := o.Workflows[wf]
@@ -584,10 +557,6 @@ func (c *Config) Validate() error {
 			if strings.TrimSpace(wo.Prompt) == "" {
 				add("%s.prompt: required (the built-in prompt is the main workflow's)", key)
 			}
-			// A disabled workflow may keep the inherited URL until its task exists.
-			if i := slices.IndexFunc(earlier, func(e TrackerSettings) bool { return ws.Enabled && e.Enabled && SameWebhook(ws, e) }); i >= 0 {
-				add("%s.dispatcher.webhook: set url_env or url of its own, %s posts there; every workflow needs its own T3 Code task", key, earlier[i].Name)
-			}
 			// Its own title keeps the CLI from continuing another workflow's
 			// thread when the item's branch exists. The prefix itself may
 			// match another title, hence the loop; it ends as the title grows.
@@ -603,21 +572,6 @@ func (c *Config) Validate() error {
 		return errors.New("invalid configuration:\n  - " + strings.Join(errs, "\n  - "))
 	}
 	return nil
-}
-
-// SameWebhook reports whether two workflows post to the same webhook URL,
-// as configured or as resolved from the environment.
-func SameWebhook(a, b TrackerSettings) bool {
-	d, e := a.Dispatcher, b.Dispatcher
-	if d.Type != DispatcherWebhook || e.Type != DispatcherWebhook {
-		return false
-	}
-	if d.Webhook.URL == e.Webhook.URL && d.Webhook.URLEnv == e.Webhook.URLEnv {
-		return true
-	}
-	u, errD := d.WebhookURL()
-	v, errE := e.WebhookURL()
-	return errD == nil && errE == nil && u == v
 }
 
 // overrides returns the section of a configured tracker, or nil.
@@ -739,20 +693,21 @@ func (c *Config) validateTracker(key string, o *Overrides, ts TrackerSettings, a
 
 func (d *Dispatcher) validate(key string, add func(string, ...any)) {
 	switch d.Type {
-	case DispatcherWebhook:
-	case DispatcherCLI:
-		cli := d.CLI
-		if (cli.Provider == "") != (cli.Model == "") {
-			add("%s.cli: provider and model must be set together", key)
-		}
-		if len(cli.Options) > 0 && cli.Model == "" {
-			add("%s.cli.options: needs provider and model", key)
-		}
-		if cli.Branch != "" && cli.Worktree == "" {
-			add("%s.cli.branch: needs %s.cli.worktree (the base ref)", key, key)
-		}
+	case "", DispatcherCLI:
+	case "webhook":
+		add("%s.type: the webhook dispatcher was removed; use %q (or remove type)", key, DispatcherCLI)
 	default:
-		add("%s.type: must be %q or %q", key, DispatcherWebhook, DispatcherCLI)
+		add("%s.type: must be %q", key, DispatcherCLI)
+	}
+	cli := d.CLI
+	if (cli.Provider == "") != (cli.Model == "") {
+		add("%s.cli: provider and model must be set together", key)
+	}
+	if len(cli.Options) > 0 && cli.Model == "" {
+		add("%s.cli.options: needs provider and model", key)
+	}
+	if cli.Branch != "" && cli.Worktree == "" {
+		add("%s.cli.branch: needs %s.cli.worktree (the base ref)", key, key)
 	}
 }
 
@@ -809,22 +764,8 @@ func (c *Config) Tracker(name string) (TrackerSettings, bool) {
 // RoleNames returns the configured status roles, sorted.
 func (t TrackerSettings) RoleNames() []string { return sortedKeys(t.Statuses) }
 
-// WebhookURL resolves the webhook URL from the environment or the config.
-func (d Dispatcher) WebhookURL() (string, error) {
-	w := d.Webhook
-	if v := strings.TrimSpace(os.Getenv(w.URLEnv)); v != "" {
-		return v, nil
-	}
-	if w.URL != "" {
-		return os.ExpandEnv(w.URL), nil
-	}
-	return "", fmt.Errorf("no webhook URL: set $%s or dispatcher.webhook.url (preferably in %s, the URL contains a secret token)", w.URLEnv, LocalFileName)
-}
-
-// WebhookSecret returns the optional HMAC signing secret.
-func (d Dispatcher) WebhookSecret() string {
-	return os.Getenv(d.Webhook.SecretEnv)
-}
+// TypeSet reports whether the configuration chose the dispatcher explicitly.
+func (d Dispatcher) TypeSet() bool { return d.Type != "" }
 
 // CLIProject returns the T3 project argument for `t3 thread start`.
 func (c *Config) CLIProject(d Dispatcher) string {

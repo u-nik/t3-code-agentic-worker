@@ -10,11 +10,10 @@ import (
 
 // Request describes one session to start.
 type Request struct {
-	DispatchID string
-	Data       prompt.Data
-	Prompt     string
-	Title      string
-	Branch     string
+	Data   prompt.Data
+	Prompt string
+	Title  string
+	Branch string
 	// ResumePrompt is sent instead of Prompt when the issue continues in an
 	// earlier session.
 	ResumePrompt string
@@ -26,7 +25,7 @@ type Request struct {
 
 // Session identifies a started session.
 type Session struct {
-	// ID is the T3 thread id (cli) or the webhook delivery id (webhook).
+	// ID is the T3 thread id.
 	ID string
 	// Trackable is true when the session's state can be polled.
 	Trackable bool

@@ -3,6 +3,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -120,6 +121,9 @@ type env struct {
 // jiraRun replaces the acli runner in tests.
 var jiraRun jira.RunFunc
 
+// t3Run replaces the t3 runner in tests.
+var t3Run func(ctx context.Context, stdin, name string, args ...string) ([]byte, error)
+
 // claimDelay is the worker's ClaimDelay; tests set it to 0.
 var claimDelay = worker.DefaultClaimDelay
 
@@ -150,15 +154,6 @@ func (g *globals) selectTrackers(cfg *config.Config) ([]config.TrackerSettings, 
 	for _, name := range g.trackers {
 		if _, ok := cfg.Tracker(strings.ToLower(strings.TrimSpace(name))); !ok {
 			return nil, fmt.Errorf("--tracker %s: not configured in %s (configured: %s)", name, cfg.Path, strings.Join(configured(cfg), ", "))
-		}
-	}
-	// Validate allows a disabled workflow the main workflow's webhook; one
-	// selected here runs.
-	for i, a := range out {
-		for _, b := range out[:i] {
-			if a.Tracker == b.Tracker && config.SameWebhook(a, b) {
-				return nil, fmt.Errorf("--tracker %s: posts to the webhook of %s; set its own url_env or url in %s first", a.Name, b.Name, cfg.Path)
-			}
 		}
 	}
 	return out, nil
@@ -223,32 +218,29 @@ func (g *globals) workerInfo() prompt.Worker {
 	return prompt.Worker{Name: "t3aw", Version: g.build.Version}
 }
 
-func newDispatcher(cfg *config.Config, d config.Dispatcher, ua string) (dispatch.Dispatcher, error) {
-	switch d.Type {
-	case config.DispatcherCLI:
-		c := d.CLI
-		command, err := dispatch.ResolveCommand(c.Command)
-		if err != nil {
-			return nil, err
-		}
-		return dispatch.NewCLI(dispatch.CLI{
-			Command:  command,
-			BaseDir:  c.BaseDir,
-			Project:  cfg.CLIProject(d),
-			Provider: c.Provider,
-			Model:    c.Model,
-			Options:  c.Options,
-			Worktree: c.Worktree,
-			Timeout:  c.Timeout.Duration,
-		}), nil
-	default:
-		url, err := d.WebhookURL()
-		if err != nil {
-			return nil, err
-		}
-		w := d.Webhook
-		return dispatch.NewWebhook(url, d.WebhookSecret(), w.SignatureHeader, w.Headers, w.Timeout.Duration, ua)
+func newDispatcher(cfg *config.Config, d config.Dispatcher) (*dispatch.CLI, error) {
+	// A setup that relied on the old default dispatcher and only set this
+	// variable would otherwise switch to the cli dispatcher unnoticed, maybe
+	// without a worktree per session.
+	if !d.TypeSet() && os.Getenv("T3AW_WEBHOOK_URL") != "" {
+		return nil, errors.New("T3AW_WEBHOOK_URL is set, but the webhook dispatcher was removed: set up dispatcher.cli (README, \"Dispatcher\"), then set dispatcher.type: cli or unset T3AW_WEBHOOK_URL")
 	}
+	c := d.CLI
+	command, err := dispatch.ResolveCommand(c.Command)
+	if err != nil {
+		return nil, err
+	}
+	return dispatch.NewCLI(dispatch.CLI{
+		Command:  command,
+		BaseDir:  c.BaseDir,
+		Project:  cfg.CLIProject(d),
+		Provider: c.Provider,
+		Model:    c.Model,
+		Options:  c.Options,
+		Worktree: c.Worktree,
+		Timeout:  c.Timeout.Duration,
+		Run:      t3Run,
+	}), nil
 }
 
 // statePath returns the state file. The default is one file per
@@ -280,7 +272,7 @@ func (g *globals) statePath(cfg *config.Config, log *slog.Logger) (string, error
 
 func (g *globals) addDispatchers(e *env) error {
 	for _, src := range e.sources {
-		disp, err := newDispatcher(e.cfg, src.Settings.Dispatcher, g.userAgent())
+		disp, err := newDispatcher(e.cfg, src.Settings.Dispatcher)
 		if err != nil {
 			return fmt.Errorf("%s: %w", src.Name(), err)
 		}
@@ -334,7 +326,7 @@ func configContent(path string) string {
 }
 
 // newWorker builds a worker. With withDispatcher=false it can only read
-// (status, prompt preview) and needs no webhook URL.
+// (status, prompt preview) and needs no t3 CLI.
 func (g *globals) newWorker(e *env, withDispatcher, dryRun bool) (*worker.Worker, error) {
 	if withDispatcher {
 		if err := g.addDispatchers(e); err != nil {

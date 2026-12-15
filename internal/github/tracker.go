@@ -222,15 +222,6 @@ func (t *Tracker) BlockedBy(ctx context.Context, it tracker.Item) ([]string, err
 	return t.board.Blockers(ctx, is.NodeID)
 }
 
-// issueFields lists the keys of .issue, in documentation order.
-var issueFields = []string{
-	"number", "title", "body", "url", "slug", "ref", "repository", "repo_owner",
-	"repo_name", "labels", "assignees", "author", "item_id", "node_id",
-}
-
-// IssueFields implements tracker.Tracker.
-func (t *Tracker) IssueFields() []string { return issueFields }
-
 // ProjectData implements tracker.Tracker.
 func (t *Tracker) ProjectData() map[string]any {
 	p := t.project

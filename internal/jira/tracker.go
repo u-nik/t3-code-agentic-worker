@@ -298,14 +298,6 @@ func (t *Tracker) BlockedBy(ctx context.Context, it tracker.Item) ([]string, err
 	return t.acli.Blockers(ctx, it.Ref)
 }
 
-var issueFields = []string{
-	"key", "number", "title", "body", "url", "slug", "ref", "type", "priority",
-	"labels", "assignees", "author", "id",
-}
-
-// IssueFields implements tracker.Tracker.
-func (t *Tracker) IssueFields() []string { return issueFields }
-
 // ProjectData implements tracker.Tracker.
 func (t *Tracker) ProjectData() map[string]any {
 	return map[string]any{

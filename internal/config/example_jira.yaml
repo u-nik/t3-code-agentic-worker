@@ -20,8 +20,6 @@ jira:
   #   review: In Review
   #   failed: Blocked
   # dispatcher:
-  #   webhook:                 # with several trackers, each needs its own T3 Code task
-  #     url_env: T3AW_JIRA_WEBHOOK_URL
   #   cli:
   #     branch: "feature/{{.issue.key}}-{{.issue.slug}}"
   # Further workflows on this board, e.g. a review of the agent's pull
@@ -30,7 +28,5 @@ jira:
   # workflows:
   #   review:
   #     statuses: {ready: In Review, in_progress: Reviewing, …}   # its own (README: Workflows)
-  #     dispatcher:
-  #       webhook: {url_env: T3AW_JIRA_REVIEW_WEBHOOK_URL}   # every workflow needs its own T3 Code task
   #     prompt: |
   #       Review the pull request of …, then set "{{.status.approved}}" or "{{.status.changes}}".

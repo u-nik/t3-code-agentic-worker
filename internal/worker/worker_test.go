@@ -983,7 +983,6 @@ const reviewWorkflow = `
     review:
       statuses: {ready: In Review, in_progress: Reviewing, question: Needs Info, changes: Ready, approved: Approved}
       prompt: "Review {{.issue.ref}}, then set {{.status.approved}} or {{.status.changes}}"
-      dispatcher: {webhook: {url_env: REVIEW_HOOK}}
 `
 
 func TestReviewWorkflow(t *testing.T) {
@@ -1061,7 +1060,6 @@ github:
     bugs:
       filters: {labels: [bug]}
       prompt: "Fix {{.issue.ref}}"
-      dispatcher: {webhook: {url_env: BUGS_HOOK}}
 `, board, nil, d)
 	w.DryRun = true
 	res, err := w.Tick(context.Background())
