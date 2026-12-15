@@ -100,6 +100,14 @@ func TestOpenErrors(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), `statuses.ready: "Selected"`) || !strings.Contains(err.Error(), `statuses.question: "Wait"`) || strings.Contains(err.Error(), "in_progress") {
 		t.Fatalf("unknown statuses: %v", err)
 	}
+	// Statuses of other workflows are watched too and must exist.
+	if all := open(t, fake(), Options{Others: []string{"Done"}}).Statuses().All; !slices.Contains(all, "Done") {
+		t.Errorf("watched statuses = %v", all)
+	}
+	_, err = Open(context.Background(), Options{Project: "TEAM", Run: fake().Run, Statuses: roles, Others: []string{"Reviewing"}})
+	if err == nil || !strings.Contains(err.Error(), `"Reviewing" (of another workflow`) {
+		t.Fatalf("unknown status of another workflow: %v", err)
+	}
 
 	f = fake()
 	f.LoggedOut = true

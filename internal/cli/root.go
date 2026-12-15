@@ -59,7 +59,7 @@ to create one.`,
 	root.PersistentFlags().StringVarP(&g.configPath, "config", "c", "", "path to agentic-worker.yaml (default: search from the current directory upwards)")
 	root.PersistentFlags().StringVar(&g.logLevel, "log-level", "info", "log level: debug, info, warn, error")
 	root.PersistentFlags().StringVar(&g.logFormat, "log-format", "text", "log format: text or json")
-	root.PersistentFlags().StringSliceVar(&g.trackers, "tracker", nil, "use only these configured trackers: "+strings.Join(config.TrackerNames, ", ")+" (repeatable; default: all enabled)")
+	root.PersistentFlags().StringSliceVar(&g.trackers, "tracker", nil, "use only these configured trackers or workflows: "+strings.Join(config.TrackerNames, ", ")+" or <tracker>/<workflow> (repeatable; default: all enabled)")
 
 	root.AddCommand(
 		newRunCmd(g),
@@ -177,8 +177,15 @@ func (g *globals) setup(ctx context.Context, log *slog.Logger) (*env, error) {
 		return nil, err
 	}
 	e := &env{cfg: cfg, log: log}
+	var names []string
 	for _, ts := range selected {
-		t, err := openTracker(ctx, cfg, ts, g.userAgent())
+		names = append(names, ts.Name)
+	}
+	for _, ts := range selected {
+		// ponytail: every workflow opens and polls its tracker on its own, so a
+		// review workflow doubles the tracker calls; share one Items call per
+		// tracker and poll if API limits bite.
+		t, err := openTracker(ctx, cfg, ts, cfg.StatusNames(ts.Tracker, names...), g.userAgent())
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", ts.Name, err)
 		}
@@ -187,9 +194,10 @@ func (g *globals) setup(ctx context.Context, log *slog.Logger) (*env, error) {
 	return e, nil
 }
 
-// openTracker creates the plugin of a configured tracker.
-func openTracker(ctx context.Context, cfg *config.Config, ts config.TrackerSettings, ua string) (tracker.Tracker, error) {
-	switch ts.Name {
+// openTracker creates the plugin of a configured tracker. others are the
+// status names of the tracker's workflows that are polled too (Jira).
+func openTracker(ctx context.Context, cfg *config.Config, ts config.TrackerSettings, others []string, ua string) (tracker.Tracker, error) {
+	switch ts.Tracker {
 	case config.TrackerGitHub:
 		gh := cfg.GitHub
 		return github.Open(ctx, github.Options{
@@ -200,10 +208,10 @@ func openTracker(ctx context.Context, cfg *config.Config, ts config.TrackerSetti
 		j := cfg.Jira
 		return jira.Open(ctx, jira.Options{
 			Project: j.Project, JQL: j.JQL, OrderBy: j.OrderBy, Site: j.Site,
-			Command: j.Command, Timeout: j.Timeout.Duration, Statuses: ts.Statuses, Run: jiraRun,
+			Command: j.Command, Timeout: j.Timeout.Duration, Statuses: ts.Statuses, Others: others, Run: jiraRun,
 		})
 	}
-	return nil, fmt.Errorf("unknown tracker %q", ts.Name)
+	return nil, fmt.Errorf("unknown tracker %q", ts.Tracker)
 }
 
 func (g *globals) workerInfo() prompt.Worker {

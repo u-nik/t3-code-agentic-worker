@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -141,6 +142,41 @@ type Overrides struct {
 	ResumePrompt string   `yaml:"resume_prompt"`
 	// Dispatcher is merged on top of the shared dispatcher settings.
 	Dispatcher Overlay `yaml:"dispatcher"`
+	// Workflows are further workflows of a tracker, by name, e.g. a review
+	// of the agent's pull requests. Each one takes the items in its own ready
+	// status and falls back to the tracker's settings, except for prompt.
+	Workflows Workflows `yaml:"workflows"`
+}
+
+// Workflows are the further workflows of a tracker. A workflow in
+// agentic-worker.local.yaml is merged into the one of the same name.
+type Workflows map[string]*Overrides
+
+// UnmarshalYAML implements yaml.Unmarshaler.
+func (w *Workflows) UnmarshalYAML(n *yaml.Node) error {
+	if n.Kind != yaml.MappingNode {
+		return fmt.Errorf("line %d: workflows must be a map of name -> settings", n.Line)
+	}
+	if *w == nil {
+		*w = Workflows{}
+	}
+	seen := map[string]bool{}
+	for i := 0; i+1 < len(n.Content); i += 2 {
+		name := n.Content[i].Value
+		if seen[name] {
+			return fmt.Errorf("line %d: workflow %q is defined twice", n.Content[i].Line, name)
+		}
+		seen[name] = true
+		o := (*w)[name]
+		if o == nil {
+			o = &Overrides{}
+			(*w)[name] = o
+		}
+		if err := decodeStrict(n.Content[i+1], o); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // GitHub selects the GitHub Project (v2) to watch.
@@ -169,10 +205,16 @@ type Jira struct {
 	Overrides `yaml:",inline"`
 }
 
-// TrackerSettings are the effective settings of one tracker: its own
-// overrides merged over the shared settings and the built-in defaults.
+// TrackerSettings are the effective settings of one workflow of a tracker:
+// its own overrides merged over the shared settings and the built-in
+// defaults. A further workflow is merged over its tracker's settings.
 type TrackerSettings struct {
-	Name         string
+	// Name is the tracker's name for its main workflow, e.g. "github", and
+	// tracker/workflow for a further one, e.g. "github/review".
+	Name     string
+	Tracker  string
+	Workflow string // "" for the main workflow
+	// Enabled is false if the tracker or the workflow is switched off.
 	Enabled      bool
 	Concurrency  int
 	Statuses     map[string]string
@@ -196,17 +238,53 @@ func (o *Overlay) UnmarshalYAML(n *yaml.Node) error {
 // apply decodes the collected values onto d, rejecting unknown keys.
 func (o Overlay) apply(d *Dispatcher) error {
 	for _, n := range o.nodes {
-		raw, err := yaml.Marshal(n)
-		if err != nil {
-			return err
-		}
-		dec := yaml.NewDecoder(bytes.NewReader(raw))
-		dec.KnownFields(true)
-		if err := dec.Decode(d); err != nil && !errors.Is(err, io.EOF) {
+		if err := decodeStrict(n, d); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// decodeStrict decodes n onto v, rejecting unknown keys (n.Decode would
+// accept them).
+func decodeStrict(n *yaml.Node, v any) error {
+	budget := 10000
+	n, err := unalias(n, &budget)
+	if err != nil {
+		return err
+	}
+	raw, err := yaml.Marshal(n)
+	if err != nil {
+		return err
+	}
+	dec := yaml.NewDecoder(bytes.NewReader(raw))
+	dec.KnownFields(true)
+	if err := dec.Decode(v); err != nil && !errors.Is(err, io.EOF) {
+		return err
+	}
+	return nil
+}
+
+// unalias returns a copy of n with its aliases replaced by the nodes they
+// refer to, whose anchors may lie outside n. It copies at most budget nodes,
+// which also ends recursive aliases.
+func unalias(n *yaml.Node, budget *int) (*yaml.Node, error) {
+	if *budget--; *budget < 0 {
+		return nil, fmt.Errorf("line %d: too many or recursive YAML aliases", n.Line)
+	}
+	if n.Kind == yaml.AliasNode {
+		n = n.Alias
+	}
+	c := *n
+	c.Anchor = ""
+	c.Content = make([]*yaml.Node, len(n.Content))
+	for i, k := range n.Content {
+		var err error
+		if c.Content[i], err = unalias(k, budget); err != nil {
+			return nil, err
+		}
+	}
+	return &c, nil
 }
 
 // Filters narrow down which issues in the ready status are picked up.
@@ -461,6 +539,34 @@ func (c *Config) Validate() error {
 		}
 		c.validateTracker(name, o, ts, add)
 		c.trackers = append(c.trackers, ts)
+		for _, wf := range slices.Sorted(maps.Keys(o.Workflows)) {
+			key := name + ".workflows." + wf
+			wo := o.Workflows[wf]
+			ws, err := wo.over(ts)
+			ws.Name, ws.Workflow = name+"/"+wf, wf
+			if err != nil {
+				add("%s.dispatcher: %v", key, err)
+			}
+			if !roleName.MatchString(wf) {
+				add("%s: workflow names must be lower_snake_case", key)
+			}
+			if len(wo.Workflows) > 0 {
+				add("%s.workflows: workflows cannot be nested", key)
+			}
+			if strings.TrimSpace(wo.Prompt) == "" {
+				add("%s.prompt: required (the built-in prompt is the main workflow's)", key)
+			}
+			// Its name in front of the thread title keeps the CLI from
+			// continuing another workflow's thread when the item's branch
+			// exists, whatever other workflows come and go. Only a main title
+			// that starts with it can match, hence the loop.
+			ws.Dispatcher.CLI.Title = wf + ": " + ws.Dispatcher.CLI.Title
+			for ws.Dispatcher.CLI.Title == ts.Dispatcher.CLI.Title {
+				ws.Dispatcher.CLI.Title = wf + ": " + ws.Dispatcher.CLI.Title
+			}
+			c.validateTracker(key, wo, ws, add)
+			c.trackers = append(c.trackers, ws)
+		}
 	}
 	if len(errs) > 0 {
 		return errors.New("invalid configuration:\n  - " + strings.Join(errs, "\n  - "))
@@ -485,40 +591,58 @@ func (c *Config) overrides(name string) *Overrides {
 
 // resolve merges a tracker's overrides over the shared settings.
 func (c *Config) resolve(name string, o *Overrides) (TrackerSettings, error) {
-	ts := TrackerSettings{
+	shared := TrackerSettings{
 		Name:         name,
-		Enabled:      o.Enabled == nil || *o.Enabled,
-		Concurrency:  o.Concurrency,
+		Tracker:      name,
+		Enabled:      true,
 		Statuses:     c.Statuses,
 		Filters:      c.Filters,
-		Prompt:       firstNonBlank(o.Prompt, c.Prompt, DefaultPrompts[name]),
-		ResumePrompt: firstNonBlank(o.ResumePrompt, c.ResumePrompt, DefaultResumePrompts[name]),
-		Dispatcher:   c.Dispatcher.clone(),
+		Prompt:       firstNonBlank(c.Prompt, DefaultPrompts[name]),
+		ResumePrompt: firstNonBlank(c.ResumePrompt, DefaultResumePrompts[name]),
+		Dispatcher:   c.Dispatcher,
 	}
-	if len(o.Statuses) > 0 {
-		ts.Statuses = o.Statuses
-	}
-	if o.Filters != nil {
-		ts.Filters = *o.Filters
-	} else if name != TrackerGitHub {
+	if name != TrackerGitHub {
 		// Repositories are GitHub's; other trackers keep the label filters.
-		ts.Filters.Repositories = nil
+		shared.Filters.Repositories = nil
 	}
-	err := o.Dispatcher.apply(&ts.Dispatcher)
+	ts, err := o.over(shared)
 	if ts.Dispatcher.CLI.Title == "" {
 		ts.Dispatcher.CLI.Title = DefaultTitles[name]
 	}
 	return ts, err
 }
 
-func (c *Config) validateTracker(name string, o *Overrides, ts TrackerSettings, add func(string, ...any)) {
+// over merges the overrides over base: the shared settings for a tracker,
+// the tracker's settings for a further workflow.
+func (o *Overrides) over(base TrackerSettings) (TrackerSettings, error) {
+	ts := base
+	ts.Enabled = base.Enabled && (o.Enabled == nil || *o.Enabled)
+	if o.Concurrency != 0 {
+		ts.Concurrency = o.Concurrency
+	}
+	if len(o.Statuses) > 0 {
+		ts.Statuses = o.Statuses
+	}
+	if o.Filters != nil {
+		ts.Filters = *o.Filters
+	}
+	ts.Prompt = firstNonBlank(o.Prompt, base.Prompt)
+	ts.ResumePrompt = firstNonBlank(o.ResumePrompt, base.ResumePrompt)
+	ts.Dispatcher = base.Dispatcher.clone()
+	err := o.Dispatcher.apply(&ts.Dispatcher)
+	return ts, err
+}
+
+// validateTracker checks the settings of a tracker or workflow; key is its
+// section, e.g. "jira" or "github.workflows.review".
+func (c *Config) validateTracker(key string, o *Overrides, ts TrackerSettings, add func(string, ...any)) {
 	// Name the key the user has to fix: the tracker's own or the shared one.
 	statusKey := "statuses"
 	if len(o.Statuses) > 0 {
-		statusKey = name + ".statuses"
+		statusKey = key + ".statuses"
 	}
 	if len(ts.Statuses) == 0 {
-		add("statuses: required (map of role -> status name), shared or as %s.statuses", name)
+		add("statuses: required (map of role -> status name), shared or as %s.statuses", key)
 	}
 	for _, role := range RequiredRoles {
 		if len(ts.Statuses) > 0 && strings.TrimSpace(ts.Statuses[role]) == "" {
@@ -535,25 +659,25 @@ func (c *Config) validateTracker(name string, o *Overrides, ts TrackerSettings, 
 			add("%s.%s: empty status name", statusKey, role)
 			continue
 		}
-		key := status
-		if name == TrackerJira {
-			key = strings.ToLower(status) // Jira status names are case-insensitive
+		norm := status
+		if ts.Tracker == TrackerJira {
+			norm = strings.ToLower(status) // Jira status names are case-insensitive
 		}
-		if other, ok := seenName[key]; ok && (role == RoleReady || role == RoleInProgress || other == RoleReady || other == RoleInProgress) {
+		if other, ok := seenName[norm]; ok && (role == RoleReady || role == RoleInProgress || other == RoleReady || other == RoleInProgress) {
 			add("%s.%s and %s.%s: %q cannot be shared with ready or in_progress", statusKey, other, statusKey, role, status)
 		}
-		seenName[key] = role
+		seenName[norm] = role
 	}
 	if o.Concurrency < 0 {
-		add("%s.concurrency: must not be negative", name)
+		add("%s.concurrency: must not be negative", key)
 	}
 	filterKey := "filters"
 	if o.Filters != nil {
-		filterKey = name + ".filters"
+		filterKey = key + ".filters"
 	}
 	for _, r := range ts.Filters.Repositories {
-		if name != TrackerGitHub {
-			add("%s.repositories: not supported for %s", filterKey, name)
+		if ts.Tracker != TrackerGitHub {
+			add("%s.repositories: not supported for %s", filterKey, ts.Tracker)
 			break
 		}
 		if !strings.Contains(r, "/") {
@@ -562,7 +686,7 @@ func (c *Config) validateTracker(name string, o *Overrides, ts TrackerSettings, 
 	}
 	dispKey := "dispatcher"
 	if len(o.Dispatcher.nodes) > 0 {
-		dispKey = name + ".dispatcher"
+		dispKey = key + ".dispatcher"
 	}
 	ts.Dispatcher.validate(dispKey, add)
 }
@@ -605,11 +729,29 @@ func sortedKeys(m map[string]string) []string {
 	return keys
 }
 
-// Trackers returns the effective settings of every configured tracker, in
-// poll order. It is filled by Validate (and Load).
+// Trackers returns the effective settings of every workflow of every
+// configured tracker, in poll order: a tracker's main workflow, then its
+// further workflows by name. It is filled by Validate (and Load).
 func (c *Config) Trackers() []TrackerSettings { return c.trackers }
 
-// Tracker returns the effective settings of a configured tracker.
+// StatusNames returns the status names of the enabled workflows of a
+// tracker and of the selected ones (by name), enabled or not.
+func (c *Config) StatusNames(tracker string, selected ...string) []string {
+	var names []string
+	for _, t := range c.trackers {
+		if t.Tracker == tracker && (t.Enabled || slices.Contains(selected, t.Name)) {
+			for _, role := range t.RoleNames() {
+				if !slices.Contains(names, t.Statuses[role]) {
+					names = append(names, t.Statuses[role])
+				}
+			}
+		}
+	}
+	return names
+}
+
+// Tracker returns the effective settings of a configured tracker's main
+// workflow ("github") or of a further workflow ("github/review").
 func (c *Config) Tracker(name string) (TrackerSettings, bool) {
 	for _, t := range c.trackers {
 		if t.Name == name {

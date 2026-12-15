@@ -192,6 +192,8 @@ func newStatusCmd(g *globals) *cobra.Command {
 			var pinned []string             // ready items waiting for another worker
 			var blocked []string            // ready items waiting for their blockers
 			statusOf := map[string]string{} // item id -> status
+			counted := map[string]bool{}    // trackers whose status counts are shown
+			listed := map[string]bool{}     // ready items listed; workflows can share a ready status
 			for _, src := range w.Sources {
 				items, err := src.Tracker.Items(cmd.Context())
 				if err != nil {
@@ -206,8 +208,13 @@ func newStatusCmd(g *globals) *cobra.Command {
 				}
 				p := src.Tracker.Project()
 				fmt.Fprintf(out, "[%s] %s (%s)\n", src.Name(), p.Title, p.URL)
-				for _, name := range src.Tracker.Statuses().All {
-					fmt.Fprintf(out, "  %-20s %d\n", name, counts[name])
+				if !counted[src.Tracker.Name()] { // the workflows of a tracker share its board
+					counted[src.Tracker.Name()] = true
+					for _, name := range src.Tracker.Statuses().All {
+						fmt.Fprintf(out, "  %-20s %d\n", name, counts[name])
+					}
+				} else {
+					fmt.Fprintf(out, "  ready: %s\n", src.Tracker.Statuses().Names[config.RoleReady])
 				}
 				if src.Settings.Concurrency > 0 {
 					fmt.Fprintf(out, "  sessions: %d of at most %d\n", len(w.Claims(src)), src.Settings.Concurrency)
@@ -215,6 +222,10 @@ func newStatusCmd(g *globals) *cobra.Command {
 				fmt.Fprintln(out)
 				var startable []tracker.Item
 				for _, it := range w.Candidates(src, items) {
+					if listed[it.ID] {
+						continue
+					}
+					listed[it.ID] = true
 					refs, err := src.Tracker.BlockedBy(cmd.Context(), it)
 					if err != nil {
 						return fmt.Errorf("%s: checking whether %s is blocked: %w", src.Name(), it.Ref, err)
@@ -228,21 +239,23 @@ func newStatusCmd(g *globals) *cobra.Command {
 				ready = append(ready, startable)
 				readyName := src.Tracker.Statuses().Names[config.RoleReady]
 				for _, it := range items {
-					if other := w.PinnedTo(it); other != "" && it.Open() && it.Status == readyName {
+					if other := w.PinnedTo(it); other != "" && it.Open() && it.Status == readyName && !listed[it.ID] {
+						listed[it.ID] = true
 						pinned = append(pinned, fmt.Sprintf("  %s  %s  (waits for worker %s)", it.Ref, it.Title, other))
 					}
 				}
 			}
 			fmt.Fprintf(out, "Sessions started by t3aw: %d of %d\n", w.Running(), e.cfg.Concurrency)
 			tw := tabwriter.NewWriter(out, 0, 2, 2, ' ', 0)
-			for _, src := range w.Sources {
-				for _, c := range w.Claims(src) {
-					status, ok := statusOf[c.ItemID]
-					if !ok {
-						status = "(not on board)"
-					}
-					fmt.Fprintf(tw, "  %s\t%s\t%s\tsince %s\n", c.IssueRef, status, c.SessionID, c.ClaimedAt.Local().Format("2006-01-02 15:04"))
+			for _, c := range w.State.Claims() {
+				status, ok := statusOf[c.ItemID]
+				if _, watched := w.Source(c.TrackerName()); !watched {
+					// It blocks the item until its workflow runs again.
+					status = fmt.Sprintf("(%s is not watched)", c.TrackerName())
+				} else if !ok {
+					status = "(not on board)"
 				}
+				fmt.Fprintf(tw, "  %s\t%s\t%s\tsince %s\n", c.IssueRef, status, c.SessionID, c.ClaimedAt.Local().Format("2006-01-02 15:04"))
 			}
 			_ = tw.Flush()
 			queue := interleave(ready)
@@ -350,7 +363,9 @@ func newPromptCmd(g *globals) *cobra.Command {
   t3aw prompt --issue 12          the prompt a session for issue #12 would get
   t3aw prompt --issue TEAM-12     the same for the Jira work item TEAM-12
   t3aw prompt --issue 12 --resume the message its earlier session would get when
-                                  #12 comes back to ready`,
+                                  #12 comes back to ready
+
+The prompt of a further workflow: --tracker <tracker>/<workflow>.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			log, err := g.logger(cmd.ErrOrStderr())
@@ -391,6 +406,8 @@ func renderIssuePrompt(ctx context.Context, out io.Writer, w *worker.Worker, que
 		}
 		for _, it := range items {
 			ok := strings.EqualFold(it.Ref, query) || (numErr == nil && it.Number == number)
+			// The first workflow of a tracker wins; --tracker picks another one.
+			ok = ok && !slices.ContainsFunc(matches, func(m match) bool { return m.it.ID == it.ID })
 			if ok && (repo == "" || strings.EqualFold(it.Repository, repo)) {
 				matches = append(matches, match{src, it})
 			}

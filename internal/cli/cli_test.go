@@ -302,14 +302,22 @@ func TestBlockedIssueIsNotStarted(t *testing.T) {
 	cfgPath := filepath.Join(dir, config.FileName)
 	gh.blockedBy = map[string][]int{"I_i1": {9}} // #1 is blocked by the open #9
 
+	// A second workflow with the same ready status lists no item twice.
+	local := filepath.Join(dir, config.LocalFileName)
+	if err := os.WriteFile(local, []byte("github:\n  workflows:\n    again:\n      prompt: x\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	out, err := run(t, "status", "-c", cfgPath)
 	if err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
-	for _, want := range []string{"Ready queue: 2", "Blocked by unfinished work items: 1", "acme/app#1  Issue i1  (blocked by acme/app#9)"} {
+	for _, want := range []string{"[github/again]", "Ready queue: 2", "Blocked by unfinished work items: 1", "acme/app#1  Issue i1  (blocked by acme/app#9)"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("status output missing %q:\n%s", want, out)
 		}
+	}
+	if err := os.Remove(local); err != nil {
+		t.Fatal(err)
 	}
 
 	if out, err := run(t, "run", "--once", "-c", cfgPath); err != nil {
@@ -558,5 +566,56 @@ func TestConfigReloaderRetriesFailedChange(t *testing.T) {
 	}
 	if cfg, _, err := reload(context.Background()); cfg != nil || err != nil {
 		t.Fatalf("adopted config reloaded again: %v %v", cfg, err)
+	}
+}
+
+func TestJiraReviewWorkflow(t *testing.T) {
+	dir, _, jf, t3 := setupWith(t, config.TrackerJira)
+	jf.Statuses = append(jf.Statuses, "Reviewing", "Approved")
+	cfgPath := filepath.Join(dir, config.FileName)
+	raw, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := strings.Replace(string(raw), "  project: TEAM\n", `  project: TEAM
+  workflows:
+    review:
+      statuses: {ready: In Review, in_progress: Reviewing, question: Needs Info, changes: Ready, approved: Approved}
+      prompt: "Review {{.issue.key}}"
+`, 1)
+	if err := os.WriteFile(cfgPath, []byte(cfg), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	out, err := run(t, "validate", "-c", cfgPath)
+	if err != nil || !strings.Contains(out, "[jira/review]") || !strings.Contains(out, "shared by jira, jira/review") {
+		t.Fatalf("validate (%v):\n%s", err, out)
+	}
+	if out, err := run(t, "prompt", "--issue", "TEAM-1", "-c", cfgPath); err != nil || !strings.Contains(out, "TEAM-1") || strings.HasPrefix(out, "Review") {
+		t.Errorf("the main workflow's prompt (%v):\n%s", err, out)
+	}
+	if out, err := run(t, "prompt", "--issue", "TEAM-1", "--tracker", "jira/review", "-c", cfgPath); err != nil || out != "Review TEAM-1" {
+		t.Errorf("the review's prompt (%v): %q", err, out)
+	}
+
+	if out, err := run(t, "run", "--once", "-c", cfgPath); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	jf.SetStatus("TEAM-1", "In Review")
+	t3.idle("TEAM-1 Jira one")
+	if out, err := run(t, "run", "--once", "-c", cfgPath); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	threads := t3.started()
+	if len(threads) != 3 || threads[2].title != "review: TEAM-1 Jira one" || threads[2].prompt != "Review TEAM-1" || jf.Status("TEAM-1") != "Reviewing" {
+		t.Fatalf("the review must start in its own thread: threads=%v status=%s", threads, jf.Status("TEAM-1"))
+	}
+	out, err = run(t, "status", "-c", cfgPath)
+	if err != nil || !strings.Contains(out, "[jira/review]") || !strings.Contains(out, "ready: In Review") || !strings.Contains(out, "Sessions started by t3aw: 2 of 2") {
+		t.Errorf("status (%v):\n%s", err, out)
+	}
+	// The review's claim blocks TEAM-1 also while only the main workflow runs.
+	if out, err = run(t, "status", "--tracker", "jira", "-c", cfgPath); err != nil || !strings.Contains(out, "TEAM-1  (jira/review is not watched)") {
+		t.Errorf("status of the main workflow (%v):\n%s", err, out)
 	}
 }
