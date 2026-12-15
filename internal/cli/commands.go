@@ -2,7 +2,6 @@ package cli
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -17,8 +16,6 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/u-nik/t3-code-agentic-worker/internal/config"
-	"github.com/u-nik/t3-code-agentic-worker/internal/dispatch"
-	"github.com/u-nik/t3-code-agentic-worker/internal/prompt"
 	"github.com/u-nik/t3-code-agentic-worker/internal/tracker"
 	"github.com/u-nik/t3-code-agentic-worker/internal/worker"
 )
@@ -37,11 +34,11 @@ by one that is not done yet (GitHub: "Blocked by", Jira: "is blocked by")
 waits until its blockers are done.
 
 For every work item it starts, t3aw first sets the status to "in_progress" and
-then calls the dispatcher. A slot is freed when the item leaves "in_progress"
-(e.g. the agent moved it to "question" or "review"), when it is closed or done,
-or (cli dispatcher) when the T3 Code thread has ended. With the cli dispatcher,
-an item that left "in_progress" keeps its slot while its thread still works,
-for example on the checks and AI reviews of its pull request.
+then starts a T3 Code thread with the t3 CLI. A slot is freed when the item
+leaves "in_progress" (e.g. the agent moved it to "question" or "review"), when
+it is closed or done, or when the T3 Code thread has ended. An item that left
+"in_progress" keeps its slot while its thread still works, for example on the
+checks and AI reviews of its pull request.
 
 Changes to agentic-worker.yaml and agentic-worker.local.yaml are taken over
 before the next poll; an invalid change is logged and the previous
@@ -113,7 +110,7 @@ func newValidateCmd(g *globals) *cobra.Command {
 				return err
 			}
 			for _, src := range w.Sources {
-				if err := validateSource(out, g, e, src); err != nil {
+				if err := validateSource(out, e, src); err != nil {
 					return err
 				}
 			}
@@ -125,7 +122,7 @@ func newValidateCmd(g *globals) *cobra.Command {
 	}
 }
 
-func validateSource(out io.Writer, g *globals, e *env, src *worker.Source) error {
+func validateSource(out io.Writer, e *env, src *worker.Source) error {
 	p := src.Tracker.Project()
 	st := src.Tracker.Statuses()
 	fmt.Fprintf(out, "\n[%s]\n", src.Name())
@@ -150,25 +147,16 @@ func validateSource(out io.Writer, g *globals, e *env, src *worker.Source) error
 		fmt.Fprintf(out, "sessions:    at most %d\n", src.Settings.Concurrency)
 	}
 	fmt.Fprintln(out, "prompt:      ok")
-	disp, err := newDispatcher(e.cfg, src.Settings.Dispatcher, g.userAgent())
+	d, err := newDispatcher(e.cfg, src.Settings.Dispatcher)
 	if err != nil {
 		return fmt.Errorf("%s: %w", src.Name(), err)
 	}
-	switch d := disp.(type) {
-	case *dispatch.Webhook:
-		signed := "unsigned"
-		if d.Secret != "" {
-			signed = "signed via " + d.SignatureHeader
-		}
-		fmt.Fprintf(out, "dispatcher:  webhook %s (%s)\n", dispatch.Redact(d.URL), signed)
-	case *dispatch.CLI:
-		fmt.Fprintf(out, "dispatcher:  cli %s thread start … %s\n", d.Command, d.Project)
-		if d.Model == "" {
-			fmt.Fprintln(out, "note:        no dispatcher.cli.provider/model set: the T3 project needs a default model, otherwise starting a session fails")
-		}
-		if d.Worktree == "" {
-			fmt.Fprintln(out, "note:        no dispatcher.cli.worktree set: sessions run directly in the project folder")
-		}
+	fmt.Fprintf(out, "dispatcher:  cli %s thread start … %s\n", d.Command, d.Project)
+	if d.Model == "" {
+		fmt.Fprintln(out, "note:        no dispatcher.cli.provider/model set: the T3 project needs a default model, otherwise starting a session fails")
+	}
+	if d.Worktree == "" {
+		fmt.Fprintln(out, "note:        no dispatcher.cli.worktree set: sessions run directly in the project folder")
 	}
 	return nil
 }
@@ -353,33 +341,18 @@ func newInitCmd(g *globals) *cobra.Command {
 func newPromptCmd(g *globals) *cobra.Command {
 	var issue string
 	var repo string
-	var t3Task, resume bool
+	var resume bool
 	cmd := &cobra.Command{
 		Use:   "prompt",
-		Short: "Render the prompt for a work item, or the prompt for a T3 Code webhook task",
+		Short: "Render the prompt for a work item",
 		Long: `Render the configured prompt.
 
   t3aw prompt --issue 12          the prompt a session for issue #12 would get
   t3aw prompt --issue TEAM-12     the same for the Jira work item TEAM-12
   t3aw prompt --issue 12 --resume the message its earlier session would get when
-                                  #12 comes back to ready (cli dispatcher)
-  t3aw prompt --t3-task           a prompt to paste into a T3 Code scheduled task
-                                  with a webhook trigger (with several trackers,
-                                  pick one with --tracker: each needs its own task)
-
-T3 Code marks every value inserted from a webhook request as untrusted data.
-That is why the webhook dispatcher does not rely on {{body.prompt}}: with
---t3-task the instructions are rendered into the task prompt itself and only
-issue fields become placeholders such as {{body.issue.number}}. Re-run it
-whenever you change the prompt.`,
+                                  #12 comes back to ready`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			if (issue == "") == !t3Task {
-				return errors.New("pass either --issue <number|KEY-123> or --t3-task")
-			}
-			if resume && issue == "" {
-				return errors.New("--resume needs --issue")
-			}
 			log, err := g.logger(cmd.ErrOrStderr())
 			if err != nil {
 				return err
@@ -392,25 +365,13 @@ whenever you change the prompt.`,
 			if err != nil {
 				return err
 			}
-			if t3Task {
-				if len(w.Sources) > 1 {
-					return fmt.Errorf("several trackers are configured (%s); each needs its own T3 Code task: pass --tracker", sourceNames(w.Sources))
-				}
-				src := w.Sources[0]
-				text, err := prompt.Render("prompt", src.Settings.Prompt, w.Placeholders(src))
-				if err != nil {
-					return err
-				}
-				_, err = io.WriteString(cmd.OutOrStdout(), text)
-				return err
-			}
 			return renderIssuePrompt(cmd.Context(), cmd.OutOrStdout(), w, issue, repo, resume)
 		},
 	}
 	cmd.Flags().StringVar(&issue, "issue", "", "issue number (GitHub, or the number in a Jira key) or a Jira key such as TEAM-12")
 	cmd.Flags().StringVar(&repo, "repo", "", "owner/name, when several repositories on the GitHub board have that issue number")
-	cmd.Flags().BoolVar(&t3Task, "t3-task", false, "render the prompt for a T3 Code webhook task")
-	cmd.Flags().BoolVar(&resume, "resume", false, "render the resume prompt instead (with --issue)")
+	cmd.Flags().BoolVar(&resume, "resume", false, "render the resume prompt instead")
+	_ = cmd.MarkFlagRequired("issue")
 	return cmd
 }
 

@@ -95,38 +95,28 @@ func TestTrackerItemsAndStatus(t *testing.T) {
 	if data["item_id"] != "i1" || data["node_id"] != "I1" || data["ref"] != "acme/app#1" || data["slug"] != "one" {
 		t.Errorf("issue data = %v", data)
 	}
-	for _, k := range tr.IssueFields() {
-		if _, ok := data[k]; !ok {
-			t.Errorf("IssueFields lists %q, which IssueData lacks", k)
-		}
-	}
 }
 
-func TestDefaultPromptRendersInAllModes(t *testing.T) {
+func TestDefaultPromptRenders(t *testing.T) {
 	tr, err := NewTracker(&fakeBoard{}, fixtureProject(), roles)
 	if err != nil {
 		t.Fatal(err)
 	}
 	w := prompt.Worker{Name: "t3aw", Version: "1"}
 	it, body := tr.Sample()
-	modes := map[string]prompt.Data{
-		"sample":       prompt.New(Name, tr.ProjectData(), tr.IssueData(it, body), tr.Statuses(), w),
-		"placeholders": prompt.New(Name, tr.ProjectData(), prompt.PlaceholderIssue(tr.IssueFields()), tr.Statuses(), w),
-	}
-	for name, data := range modes {
-		for _, tmpl := range []string{config.DefaultPrompts[Name], config.DefaultResumePrompts[Name]} {
-			out, err := prompt.Render("prompt", tmpl, data)
-			if err != nil {
-				t.Fatalf("%s: %v", name, err)
+	data := prompt.New(Name, tr.ProjectData(), tr.IssueData(it, body), tr.Statuses(), w)
+	for _, tmpl := range []string{config.DefaultPrompts[Name], config.DefaultResumePrompts[Name]} {
+		out, err := prompt.Render("prompt", tmpl, data)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, want := range []string{"--single-select-option-id", "Needs Info", "`o3`"} {
+			if !strings.Contains(out, want) {
+				t.Errorf("missing %q", want)
 			}
-			for _, want := range []string{"--single-select-option-id", "Needs Info", "`o3`"} {
-				if !strings.Contains(out, want) {
-					t.Errorf("%s: missing %q", name, want)
-				}
-			}
-			if strings.Contains(out, "GH_HOST") {
-				t.Errorf("%s: GH_HOST hint must only appear for enterprise hosts", name)
-			}
+		}
+		if strings.Contains(out, "GH_HOST") {
+			t.Error("GH_HOST hint must only appear for enterprise hosts")
 		}
 	}
 	p := fixtureProject()

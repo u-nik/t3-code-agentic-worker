@@ -343,24 +343,21 @@ def overview_svg():
     b += box(700, 64, 236, 304, shadow=False, fill="none", dash="4 4")
     b += text(716, 88, "T3 CODE", size=12, fill=MUTED, bold=True, spacing="2")
     b += box(716, 104, 176, 60, stroke=CYAN)
-    b += text(730, 130, "scheduled task", size=15, bold=True)
-    b += text(730, 150, "webhook trigger", size=13, fill=MUTED)
-    b += box(716, 180, 176, 60, stroke=CYAN)
-    b += text(730, 206, "t3 CLI", size=15, bold=True)
-    b += text(730, 226, "same machine", size=13, fill=MUTED)
+    b += text(730, 130, "t3 CLI", size=15, bold=True)
+    b += text(730, 150, "same machine", size=13, fill=MUTED)
     b += box(716, 272, 176, 76, stroke=CYAN, fill="#1a2a3a")
     b += text(730, 298, "agent session", size=15, bold=True)
     b += text(730, 318, "worktree if set up", size=13, fill=MUTED)
     b += text(730, 336, "→ draft PR", size=13, fill=MUTED)
-    # bus from both entry points into the session
-    b += arrow([(892, 134), (914, 134), (914, 312), (892, 312)], MUTED)
-    b += ['<polyline points="892,210 914,210" fill="none" stroke="' + MUTED + '" stroke-width="2"/>']
+    # the CLI starts the session
+    b += arrow([(804, 164), (804, 272)], MUTED)
+    b += text(816, 222, "thread start", size=13, fill=MUTED)
 
     # t3aw -> T3 Code
     b += arrow([(604, 134), (716, 134)], AMBER)
-    b += text(652, 124, "webhook", size=13, fill=AMBER, anchor="middle")
-    b += arrow([(604, 210), (716, 210)], AMBER)
-    b += text(652, 200, "cli", size=13, fill=AMBER, anchor="middle")
+    b += text(660, 124, "start", size=13, fill=AMBER, anchor="middle")
+    b += arrow([(716, 154), (604, 154)], MUTED)
+    b += text(660, 174, "watch", size=13, fill=MUTED, anchor="middle")
 
     # agent -> tracker
     b += arrow([(804, 348), (804, 428), (152, 428), (152, 312)], CYAN)
@@ -376,7 +373,7 @@ def overview_svg():
         w,
         h,
         "t3aw polls GitHub and Jira, sets ready items to In Progress and starts a T3 Code "
-        "session for each through a webhook or the t3 CLI; the agent reports back on the issue.",
+        "session for each with the t3 CLI; the agent reports back on the issue.",
         b,
     )
 
@@ -494,56 +491,6 @@ def slots_svg():
     )
 
 
-def dispatchers_svg():
-    w, h = 960, 432
-    b = header("DISPATCHERS")
-    # columns: t3aw 32..168, T3 Code entry 368..600, thread 744..928
-    for top, kind, note in ((96, "webhook", "(default)"), (280, "cli", "(same machine)")):
-        b += text(32, top - 20, kind, size=16, bold=True, fill=AMBER)
-        b += text(32 + int(width(kind, 16)) + 12, top - 20, note, size=13, fill=MUTED)
-        b += box(32, top, 136, 76, stroke=AMBER)
-        b += text(48, top + 32, "t3aw", size=16, bold=True)
-        b += box(368, top, 232, 76, stroke=CYAN)
-        b += box(744, top, 184, 76, stroke=CYAN)
-        b += arrow([(168, top + 38), (368, top + 38)], AMBER)
-        b += arrow([(600, top + 38), (744, top + 38)], CYAN)
-
-    # webhook
-    b += text(48, 150, "JSON body", size=13, fill=MUTED)
-    b += text(268, 124, "POST /api/hooks/…", size=13, fill=AMBER, anchor="middle")
-    b += text(268, 156, "issue = untrusted data", size=12, fill=MUTED, anchor="middle")
-    b += text(384, 124, "scheduled task", size=16, bold=True)
-    b += text(384, 146, "the prompt lives here", size=13, fill=MUTED)
-    b += text(384, 164, "t3aw prompt --t3-task", size=12, fill=MUTED)
-    b += text(672, 124, "starts", size=13, fill=CYAN, anchor="middle")
-    b += text(760, 128, "new thread", size=16, bold=True)
-    b += text(760, 150, "every dispatch", size=13, fill=MUTED)
-    b += text(32, 202, "t3aw does not see the thread: the slot is freed when the status changes.", size=13, fill=MUTED)
-
-    b += ['<line x1="32" y1="224" x2="928" y2="224" stroke="' + EDGE + '" stroke-width="1" stroke-dasharray="4 4"/>']
-
-    # cli
-    b += text(48, 334, "runs t3", size=13, fill=MUTED)
-    b += text(268, 308, "thread start", size=13, fill=AMBER, anchor="middle")
-    b += text(268, 340, "thread send (resume)", size=12, fill=MUTED, anchor="middle")
-    b += text(384, 308, "t3 CLI", size=16, bold=True)
-    b += text(384, 330, "prompt on stdin", size=13, fill=MUTED)
-    b += text(384, 348, "= trusted message", size=12, fill=MUTED)
-    b += text(672, 308, "starts / sends", size=13, fill=CYAN, anchor="middle")
-    b += text(760, 312, "T3 thread", size=16, bold=True)
-    b += text(760, 334, "one per issue", size=13, fill=MUTED)
-    b += arrow([(836, 356), (836, 404), (100, 404), (100, 356)], TEXT)
-    b += text(468, 396, "thread show: ended, still In Progress? → slot freed, failed if set", size=12, fill=TEXT, anchor="middle")
-    return svg(
-        w,
-        h,
-        "Webhook: t3aw posts the issue to a T3 Code scheduled task that holds the prompt and starts "
-        "a new thread each time. CLI: t3aw starts the thread with t3, watches it and continues it "
-        "when the issue is ready again.",
-        b,
-    )
-
-
 # --------------------------------------------------------------------------
 # PNG export of the logo (nearest neighbour, transparent background).
 # --------------------------------------------------------------------------
@@ -586,7 +533,6 @@ def main():
     save("overview.svg", overview_svg())
     save("lifecycle.svg", lifecycle_svg())
     save("slots.svg", slots_svg())
-    save("dispatchers.svg", dispatchers_svg())
     write_png("logo-512.png", 16)
 
 
