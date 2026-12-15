@@ -216,8 +216,9 @@ type Filters struct {
 	ExcludeLabels []string `yaml:"exclude_labels"`
 }
 
-// Dispatcher configures how a T3 Code session is started. Type can only be
-// "cli"; configurations that set it stay valid.
+// Dispatcher configures how a T3 Code session is started. Type is "" or
+// "cli"; both start sessions with the t3 CLI, but only "cli" is an explicit
+// choice (see TypeSet).
 type Dispatcher struct {
 	Type string `yaml:"type"`
 	CLI  CLI    `yaml:"cli"`
@@ -378,9 +379,6 @@ func (c *Config) ApplyDefaults() {
 }
 
 func (d *Dispatcher) applyDefaults() {
-	if d.Type == "" {
-		d.Type = DispatcherCLI
-	}
 	cli := &d.CLI
 	if cli.Command == "" {
 		cli.Command = "t3"
@@ -571,7 +569,7 @@ func (c *Config) validateTracker(name string, o *Overrides, ts TrackerSettings, 
 
 func (d *Dispatcher) validate(key string, add func(string, ...any)) {
 	switch d.Type {
-	case DispatcherCLI:
+	case "", DispatcherCLI:
 	case "webhook":
 		add("%s.type: the webhook dispatcher was removed; use %q (or remove type)", key, DispatcherCLI)
 	default:
@@ -623,6 +621,9 @@ func (c *Config) Tracker(name string) (TrackerSettings, bool) {
 
 // RoleNames returns the configured status roles, sorted.
 func (t TrackerSettings) RoleNames() []string { return sortedKeys(t.Statuses) }
+
+// TypeSet reports whether the configuration chose the dispatcher explicitly.
+func (d Dispatcher) TypeSet() bool { return d.Type != "" }
 
 // CLIProject returns the T3 project argument for `t3 thread start`.
 func (c *Config) CLIProject(d Dispatcher) string {

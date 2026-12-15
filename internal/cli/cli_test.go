@@ -338,6 +338,13 @@ func TestValidateAndPrompt(t *testing.T) {
 	if _, err := run(t, "validate", "-c", cfgPath); err == nil || !strings.Contains(err.Error(), "webhook dispatcher was removed") {
 		t.Errorf("a leftover webhook URL must stop validate, got %v", err)
 	}
+	if err := os.WriteFile(filepath.Join(dir, config.LocalFileName), []byte("dispatcher: {type: cli}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := run(t, "validate", "-c", cfgPath); err != nil {
+		t.Errorf("an explicit type: cli must ignore the variable: %v\n%s", err, out)
+	}
+	_ = os.Remove(filepath.Join(dir, config.LocalFileName))
 	t.Setenv("T3AW_WEBHOOK_URL", "")
 
 	out, err = run(t, "prompt", "--issue", "2", "-c", cfgPath)

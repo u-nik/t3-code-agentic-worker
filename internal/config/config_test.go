@@ -42,7 +42,7 @@ func TestLoadDefaults(t *testing.T) {
 	if cfg.Concurrency != 1 || cfg.PollInterval.Duration != time.Minute {
 		t.Errorf("concurrency/poll defaults: %d %s", cfg.Concurrency, cfg.PollInterval)
 	}
-	if cfg.Dispatcher.Type != DispatcherCLI || cfg.Dispatcher.CLI.Command != "t3" {
+	if cfg.Dispatcher.TypeSet() || cfg.Dispatcher.CLI.Command != "t3" {
 		t.Errorf("dispatcher defaults: %+v", cfg.Dispatcher)
 	}
 	gh, ok := cfg.Tracker(TrackerGitHub)
