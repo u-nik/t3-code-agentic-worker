@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.8.0](https://github.com/u-nik/t3-code-agentic-worker/compare/v0.7.0...v0.8.0) (2026-12-15)
+
+
+### Features
+
+* cap several workflows together with concurrency groups ([#22](https://github.com/u-nik/t3-code-agentic-worker/issues/22)) ([df6b256](https://github.com/u-nik/t3-code-agentic-worker/commit/df6b2569f3d3655a56d3aa8b31b174e47b46ab06))
+
+
+### Bug Fixes
+
+* send issues back to ready when a thread hits a usage limit ([#21](https://github.com/u-nik/t3-code-agentic-worker/issues/21)) ([991f1e1](https://github.com/u-nik/t3-code-agentic-worker/commit/991f1e1c22d29d8b54341926a0efa2560d311b3b))
+
 ## [0.7.0](https://github.com/u-nik/t3-code-agentic-worker/compare/v0.6.0...v0.7.0) (2026-12-15)
 
 
