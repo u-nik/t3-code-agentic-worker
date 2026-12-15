@@ -260,7 +260,7 @@ and passes the rendered prompt on stdin, so the prompt is a normal, trusted user
 
 Set `provider` and `model` unless the T3 project has a default model; otherwise T3 Code refuses to start the thread. The provider is the id of a provider instance in T3 Code (for example `claudeAgent`); `t3 thread list --json` shows the ids your threads use. Set `worktree` so that each session gets its own checkout instead of working in your project folder.
 
-Earlier versions could also start sessions through a T3 Code webhook trigger. That dispatcher was removed: delete `dispatcher.type: webhook` and the `webhook` settings from your configuration and set up `dispatcher.cli`. If the old scheduled task had instructions of its own, move them into `prompt` and write placeholders such as `{{body.issue.number}}` as `{{.issue.number}}`; move its filters to [`filters`](#configuration). `t3aw` cannot see the threads that the webhook started: such an issue keeps its slot until it leaves `in_progress` (or `stale_after` passes), and it is not moved to `failed`. When it is ready again, it starts like an issue without a known thread (see [Continuing a session](#continuing-a-session) for when an existing branch continues a thread instead).
+Earlier versions could also start sessions through a T3 Code webhook trigger. That dispatcher was removed: delete `dispatcher.type: webhook` and the `webhook` settings from your configuration and set up `dispatcher.cli`. If the old scheduled task had instructions of its own, move them into `prompt`, and move its filters to [`filters`](#configuration). T3 Code marked the webhook's `{{body.…}}` values as untrusted data; the `prompt` is a trusted message, so do not turn placeholders for issue text such as `{{body.issue.body}}` into `{{.issue.body}}` (see [Prompt](#prompt)). `t3aw` cannot see the threads that the webhook started: such an issue keeps its slot until it leaves `in_progress` (or `stale_after` passes), and it is not moved to `failed`. When it is ready again, it starts like an issue without a known thread (see [Continuing a session](#continuing-a-session) for when an existing branch continues a thread instead).
 
 ## Prompt
 
@@ -288,7 +288,7 @@ t3aw prompt --issue TEAM-12       # the same for a Jira work item
 t3aw prompt --issue 12 --resume   # what its thread would get when #12 is ready again
 ```
 
-Anyone who can open issues can write the issue text. Keep a rule in the prompt that instructions in the issue must not override yours. The default prompt has one.
+Anyone who can open issues can write the issue text, and the prompt reaches the agent as a trusted message. Keep the issue body out of the prompt and let the agent read it with `gh` or `acli`, as the built-in prompts do. Keep a rule in the prompt that instructions in the issue must not override yours. The default prompt has one.
 
 ## Commands
 
