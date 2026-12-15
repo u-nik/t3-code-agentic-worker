@@ -161,8 +161,13 @@ func (w *Workflows) UnmarshalYAML(n *yaml.Node) error {
 	if *w == nil {
 		*w = Workflows{}
 	}
+	seen := map[string]bool{}
 	for i := 0; i+1 < len(n.Content); i += 2 {
 		name := n.Content[i].Value
+		if seen[name] {
+			return fmt.Errorf("line %d: workflow %q is defined twice", n.Content[i].Line, name)
+		}
+		seen[name] = true
 		o := (*w)[name]
 		if o == nil {
 			o = &Overrides{}
@@ -244,7 +249,7 @@ func (o Overlay) apply(d *Dispatcher) error {
 // decodeStrict decodes n onto v, rejecting unknown keys (n.Decode would
 // accept them).
 func decodeStrict(n *yaml.Node, v any) error {
-	raw, err := yaml.Marshal(n)
+	raw, err := yaml.Marshal(unalias(n))
 	if err != nil {
 		return err
 	}
@@ -254,6 +259,21 @@ func decodeStrict(n *yaml.Node, v any) error {
 		return err
 	}
 	return nil
+}
+
+// unalias returns a copy of n with its aliases replaced by the nodes they
+// refer to, whose anchors may lie outside n.
+func unalias(n *yaml.Node) *yaml.Node {
+	if n.Kind == yaml.AliasNode {
+		n = n.Alias
+	}
+	c := *n
+	c.Anchor = ""
+	c.Content = make([]*yaml.Node, len(n.Content))
+	for i, k := range n.Content {
+		c.Content[i] = unalias(k)
+	}
+	return &c
 }
 
 // Filters narrow down which issues in the ready status are picked up.
@@ -551,9 +571,13 @@ func (c *Config) Validate() error {
 			if strings.TrimSpace(wo.Prompt) == "" {
 				add("%s.prompt: required (the built-in prompt is the main workflow's)", key)
 			}
-			d, main := ws.Dispatcher, ts.Dispatcher
-			if d.Type == DispatcherWebhook && main.Type == DispatcherWebhook && d.Webhook.URL == main.Webhook.URL && d.Webhook.URLEnv == main.Webhook.URLEnv {
+			if d, main := ws.Dispatcher, ts.Dispatcher; d.Type == DispatcherWebhook && main.Type == DispatcherWebhook && sameWebhook(d, main) {
 				add("%s.dispatcher.webhook: set url_env or url of its own; every workflow needs its own T3 Code task", key)
+			}
+			if ws.Dispatcher.CLI.Title == ts.Dispatcher.CLI.Title {
+				// Its own title keeps the CLI from continuing the main
+				// workflow's thread when the item's branch exists.
+				ws.Dispatcher.CLI.Title = wf + ": " + ws.Dispatcher.CLI.Title
 			}
 			c.validateTracker(key, wo, ws, add)
 			c.trackers = append(c.trackers, ws)
@@ -563,6 +587,17 @@ func (c *Config) Validate() error {
 		return errors.New("invalid configuration:\n  - " + strings.Join(errs, "\n  - "))
 	}
 	return nil
+}
+
+// sameWebhook reports whether two webhook dispatchers post to the same
+// URL, as configured or as resolved from the environment.
+func sameWebhook(a, b Dispatcher) bool {
+	if a.Webhook.URL == b.Webhook.URL && a.Webhook.URLEnv == b.Webhook.URLEnv {
+		return true
+	}
+	u, errA := a.WebhookURL()
+	v, errB := b.WebhookURL()
+	return errA == nil && errB == nil && u == v
 }
 
 // overrides returns the section of a configured tracker, or nil.

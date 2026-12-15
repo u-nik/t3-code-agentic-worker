@@ -205,6 +205,7 @@ func newStatusCmd(g *globals) *cobra.Command {
 			var blocked []string            // ready items waiting for their blockers
 			statusOf := map[string]string{} // item id -> status
 			counted := map[string]bool{}    // trackers whose status counts are shown
+			listed := map[string]bool{}     // ready items listed; workflows can share a ready status
 			for _, src := range w.Sources {
 				items, err := src.Tracker.Items(cmd.Context())
 				if err != nil {
@@ -233,6 +234,10 @@ func newStatusCmd(g *globals) *cobra.Command {
 				fmt.Fprintln(out)
 				var startable []tracker.Item
 				for _, it := range w.Candidates(src, items) {
+					if listed[it.ID] {
+						continue
+					}
+					listed[it.ID] = true
 					refs, err := src.Tracker.BlockedBy(cmd.Context(), it)
 					if err != nil {
 						return fmt.Errorf("%s: checking whether %s is blocked: %w", src.Name(), it.Ref, err)
@@ -246,7 +251,8 @@ func newStatusCmd(g *globals) *cobra.Command {
 				ready = append(ready, startable)
 				readyName := src.Tracker.Statuses().Names[config.RoleReady]
 				for _, it := range items {
-					if other := w.PinnedTo(it); other != "" && it.Open() && it.Status == readyName {
+					if other := w.PinnedTo(it); other != "" && it.Open() && it.Status == readyName && !listed[it.ID] {
+						listed[it.ID] = true
 						pinned = append(pinned, fmt.Sprintf("  %s  %s  (waits for worker %s)", it.Ref, it.Title, other))
 					}
 				}

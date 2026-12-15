@@ -115,7 +115,8 @@ func TestReleaseRemembersSession(t *testing.T) {
 
 func TestPreviousPerWorkflow(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "state.json")
-	// Written before workflows: the previous sessions are keyed by item id.
+	// The main workflow keys its previous sessions by item id, as versions
+	// before workflows did, so they can read each other's files.
 	legacy := `{"version": 1, "claims": {}, "previous": {"a": {"item_id": "a", "tracker": "jira", "session_id": "th-a"}}}`
 	if err := os.WriteFile(path, []byte(legacy), 0o644); err != nil {
 		t.Fatal(err)
@@ -125,7 +126,7 @@ func TestPreviousPerWorkflow(t *testing.T) {
 		t.Fatal(err)
 	}
 	if prev, ok := s.Previous("jira", "a"); !ok || prev.SessionID != "th-a" {
-		t.Fatalf("legacy previous = %+v, %v", prev, ok)
+		t.Fatalf("main previous = %+v, %v", prev, ok)
 	}
 	// The review of a keeps its own session; the build session stays.
 	_ = s.Put(&Claim{ItemID: "a", Tracker: "jira/review", SessionID: "th-r"})

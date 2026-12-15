@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 )
@@ -64,8 +65,14 @@ type Store struct {
 	previous map[string]*Claim // released claims: the last session per item and workflow (see previousKey)
 }
 
-// previousKey keys a previous session by workflow and item.
-func previousKey(tracker, itemID string) string { return tracker + " " + itemID }
+// previousKey keys a previous session by item for a tracker's main workflow,
+// as before workflows, and by workflow and item for a further workflow.
+func previousKey(tracker, itemID string) string {
+	if !strings.Contains(tracker, "/") {
+		return itemID
+	}
+	return tracker + " " + itemID
+}
 
 // DefaultPath returns the per-user state file of a configuration file.
 func DefaultPath(configPath string) (string, error) {
@@ -163,9 +170,8 @@ func Open(path, config string) (*Store, error) {
 	if f.Claims != nil {
 		s.claims = f.Claims
 	}
-	for _, c := range f.Previous {
-		// Files written before workflows keyed the sessions by item id.
-		s.previous[previousKey(c.TrackerName(), c.ItemID)] = c
+	if f.Previous != nil {
+		s.previous = f.Previous
 	}
 	return s, nil
 }

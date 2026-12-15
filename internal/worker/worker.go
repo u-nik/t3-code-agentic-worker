@@ -63,7 +63,8 @@ type Worker struct {
 	Reload func(ctx context.Context) (*config.Config, []*Source, error)
 
 	// observers check the sessions of dispatchers a reload replaced, by
-	// dispatcher name, so that sessions they started keep their slots.
+	// source and dispatcher name (observerKey), so that sessions they
+	// started keep their slots.
 	observers map[string]dispatch.SessionTracker
 	backoff   map[string]retry  // item id -> retry state after failed starts
 	turn      int               // index of the source whose turn it is to start next
@@ -222,7 +223,7 @@ func (w *Worker) reload(ctx context.Context) bool {
 			if w.observers == nil {
 				w.observers = map[string]dispatch.SessionTracker{}
 			}
-			w.observers[src.Dispatcher.Name()] = st
+			w.observers[observerKey(src.Name(), src.Dispatcher.Name())] = st
 		}
 		if !slices.ContainsFunc(sources, func(s *Source) bool { return s.Name() == src.Name() }) && len(w.Claims(src)) > 0 {
 			src.draining = true
@@ -340,8 +341,11 @@ func (w *Worker) startNext(ctx context.Context, q *queue, res *TickResult) (bool
 		if err := ctx.Err(); err != nil {
 			return false, err
 		}
-		if w.State.Has(it.ID) {
+		if w.State.Has(it.ID) || w.DryRun && slices.Contains(res.WouldStart, it.Ref) {
 			continue // another workflow with the same ready status took it
+		}
+		if r, ok := w.backoff[it.ID]; ok && w.now().Before(r.until) {
+			continue // it failed in another workflow's queue during this poll
 		}
 		blocked, err := w.blocked(ctx, q.src, it)
 		if err != nil {
@@ -544,8 +548,10 @@ func (w *Worker) sessionTracker(src *Source, c *state.Claim) dispatch.SessionTra
 	if st, ok := src.Dispatcher.(dispatch.SessionTracker); ok && src.Dispatcher.Name() == c.Dispatcher {
 		return st
 	}
-	return w.observers[c.Dispatcher]
+	return w.observers[observerKey(src.Name(), c.Dispatcher)]
 }
+
+func observerKey(source, dispatcher string) string { return source + " " + dispatcher }
 
 // forgetFinished drops the previous sessions of a source's items that cannot
 // come back to ready: closed, archived or no longer on the board.

@@ -1051,8 +1051,8 @@ func TestReviewWorkflow(t *testing.T) {
 }
 
 func TestWorkflowsWithTheSameReadyStatusStartAnItemOnce(t *testing.T) {
-	board := &fakeBoard{items: []github.Item{issue("a", 1, "Ready", "bug")}}
-	d := &fakeDispatcher{}
+	board := &fakeBoard{items: []github.Item{issue("a", 1, "Ready", "bug"), issue("b", 2, "Ready", "bug")}}
+	d := &fakeDispatcher{fail: map[string]bool{"acme/app#1": true}}
 	w := newWorker(t, `concurrency: 2
 github:
   owner: acme
@@ -1063,12 +1063,19 @@ github:
       prompt: "Fix {{.issue.ref}}"
       dispatcher: {webhook: {url_env: BUGS_HOOK}}
 `, board, nil, d)
+	w.DryRun = true
 	res, err := w.Tick(context.Background())
+	if err != nil || !reflect.DeepEqual(res.WouldStart, []string{"acme/app#1", "acme/app#2"}) {
+		t.Fatalf("dry run (%v): would start %v", err, res.WouldStart)
+	}
+	w.DryRun = false
+	res, err = w.Tick(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(res.Started, []string{"acme/app#1"}) || len(d.reqs) != 1 {
-		t.Fatalf("started %v, %d requests", res.Started, len(d.reqs))
+	// #1 fails once: the other workflow does not try it again in this poll.
+	if !reflect.DeepEqual(res.Started, []string{"acme/app#2"}) || !reflect.DeepEqual(res.Failed, []string{"acme/app#1"}) || len(d.reqs) != 1 {
+		t.Fatalf("started %v, failed %v, %d requests", res.Started, res.Failed, len(d.reqs))
 	}
 }
 

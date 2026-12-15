@@ -136,8 +136,9 @@ func setupWith(t *testing.T, trackers ...string) (dir string, gh *fakeGitHub, jf
 	hookSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		defer mu.Unlock()
-		var body map[string]any
+		body := map[string]any{}
 		_ = json.NewDecoder(r.Body).Decode(&body)
+		body["path"] = r.URL.Path // test only: which T3 Code task got it
 		*hooks = append(*hooks, body)
 		w.Header().Set("X-T3-Hook-Outcome", "accepted")
 		w.WriteHeader(http.StatusAccepted)
@@ -259,14 +260,23 @@ func TestBlockedIssueIsNotStarted(t *testing.T) {
 	cfgPath := filepath.Join(dir, config.FileName)
 	gh.blockedBy = map[string][]int{"I_i1": {9}} // #1 is blocked by the open #9
 
+	// A second workflow with the same ready status lists no item twice.
+	local := filepath.Join(dir, config.LocalFileName)
+	if err := os.WriteFile(local, []byte("github:\n  workflows:\n    again:\n      prompt: x\n      dispatcher: {webhook: {url_env: T3AW_AGAIN_URL}}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("T3AW_AGAIN_URL", "http://t3/again")
 	out, err := run(t, "status", "-c", cfgPath)
 	if err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
-	for _, want := range []string{"Ready queue: 2", "Blocked by unfinished work items: 1", "acme/app#1  Issue i1  (blocked by acme/app#9)"} {
+	for _, want := range []string{"[github/again]", "Ready queue: 2", "Blocked by unfinished work items: 1", "acme/app#1  Issue i1  (blocked by acme/app#9)"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("status output missing %q:\n%s", want, out)
 		}
+	}
+	if err := os.Remove(local); err != nil {
+		t.Fatal(err)
 	}
 
 	if out, err := run(t, "run", "--once", "-c", cfgPath); err != nil {
@@ -565,8 +575,8 @@ func TestJiraReviewWorkflow(t *testing.T) {
 	if out, err := run(t, "run", "--once", "-c", cfgPath); err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
-	if len(*hooks) != 3 || (*hooks)[2]["prompt"] != "Review TEAM-1" || jf.Status("TEAM-1") != "Reviewing" {
-		t.Fatalf("the review must start: hooks=%d status=%s", len(*hooks), jf.Status("TEAM-1"))
+	if len(*hooks) != 3 || (*hooks)[2]["prompt"] != "Review TEAM-1" || (*hooks)[2]["path"] != "/api/hooks/h/token-review" || jf.Status("TEAM-1") != "Reviewing" {
+		t.Fatalf("the review must start in its own task: hooks=%v status=%s", *hooks, jf.Status("TEAM-1"))
 	}
 	out, err = run(t, "status", "-c", cfgPath)
 	if err != nil || !strings.Contains(out, "[jira/review]") || !strings.Contains(out, "ready: In Review") || !strings.Contains(out, "Sessions started by t3aw: 2 of 2") {

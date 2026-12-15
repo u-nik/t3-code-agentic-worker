@@ -138,6 +138,9 @@ func TestValidate(t *testing.T) {
 		"workflows cannot be nested":           "github: {owner: a, project: 1, workflows: {r: {prompt: x, dispatcher: {type: cli}, workflows: {s: {}}}}}\nstatuses: {ready: A, in_progress: B, question: C}\n",
 		"field nope not found in type config.": "github: {owner: a, project: 1, workflows: {r: {nope: 1}}}\nstatuses: {ready: A, in_progress: B, question: C}\n",
 		"workflows.r.statuses.question: req":   "github: {owner: a, project: 1, workflows: {r: {prompt: x, dispatcher: {type: cli}, statuses: {ready: R, in_progress: P}}}}\nstatuses: {ready: A, in_progress: B, question: C}\n",
+		"workflow \"r\" is defined twice":      "github: {owner: a, project: 1, workflows: {r: {prompt: x}, r: {prompt: y}}}\nstatuses: {ready: A, in_progress: B, question: C}\n",
+		// An unset url_env falls back to the main workflow's url.
+		"r.dispatcher.webhook: set url_env": "dispatcher: {webhook: {url: 'https://t3/a'}}\ngithub: {owner: a, project: 1, workflows: {r: {prompt: x, dispatcher: {webhook: {url_env: T3AW_TEST_UNSET}}}}}\nstatuses: {ready: A, in_progress: B, question: C}\n",
 	}
 	for want, content := range cases {
 		dir := t.TempDir()
@@ -261,6 +264,8 @@ dispatcher:
 func TestWorkflows(t *testing.T) {
 	dir := t.TempDir()
 	path := write(t, dir, FileName, `
+statuses: {ready: Ready, in_progress: In Progress, question: Needs Info, review: In Review}
+filters: &f {labels: [agent]}
 github:
   owner: acme
   project: 3
@@ -268,12 +273,11 @@ github:
   workflows:
     review:
       statuses: {ready: In Review, in_progress: Reviewing, question: Needs Info, approved: Approved}
+      filters: *f
       prompt: "Review {{.issue.title}}"
       dispatcher:
         type: cli
         cli: {provider: p, model: m}
-statuses: {ready: Ready, in_progress: In Progress, question: Needs Info, review: In Review}
-filters: {labels: [agent]}
 `)
 	// A workflow in the local file is merged into the committed one.
 	write(t, dir, LocalFileName, "github:\n  workflows:\n    review:\n      enabled: false\n      dispatcher:\n        cli: {options: {effort: high}}\n")
@@ -292,7 +296,7 @@ filters: {labels: [agent]}
 	if r.Prompt != "Review {{.issue.title}}" || r.ResumePrompt != DefaultResumePrompts[TrackerGitHub] || r.Statuses[RoleReady] != "In Review" {
 		t.Errorf("review settings: %+v", r)
 	}
-	if r.Concurrency != 2 || r.Filters.Labels[0] != "agent" || r.Dispatcher.CLI.Title != DefaultTitles[TrackerGitHub] {
+	if r.Concurrency != 2 || r.Filters.Labels[0] != "agent" || r.Dispatcher.CLI.Title != "review: "+DefaultTitles[TrackerGitHub] {
 		t.Errorf("review must inherit the tracker's settings: %+v", r)
 	}
 	if d := r.Dispatcher; d.Type != DispatcherCLI || d.CLI.Model != "m" || d.CLI.Options["effort"] != "high" {
