@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.9.0](https://github.com/u-nik/t3-code-agentic-worker/compare/v0.8.0...v0.9.0) (2026-12-15)
+
+
+### ⚠ BREAKING CHANGES
+
+* work items assigned to other users only are no longer started, and started work items get the worker's user as assignee. Set `assignee: {assign: false, skip_others: false}` for the previous behaviour. A GitHub token without a user (the installation token of a GitHub App) now needs both set to false.
+
+### Features
+
+* assign work items to the worker's user and skip other users' items ([9bee604](https://github.com/u-nik/t3-code-agentic-worker/commit/9bee604f3e3addcfb3a27836050fc0aefe588fac))
+
 ## [0.8.0](https://github.com/u-nik/t3-code-agentic-worker/compare/v0.7.0...v0.8.0) (2026-12-15)
 
 
