@@ -110,6 +110,9 @@ func TestDurations(t *testing.T) {
 }
 
 func TestValidate(t *testing.T) {
+	// The webhook cases must not depend on the caller's environment.
+	t.Setenv("T3AW_WEBHOOK_URL", "")
+	t.Setenv("T3AW_TEST_UNSET", "")
 	cases := map[string]string{
 		"github.owner":                         "github: {project: 1}\nstatuses: {ready: A, in_progress: B, question: C}\n",
 		"statuses.question":                    "github: {owner: a, project: 1}\nstatuses: {ready: A, in_progress: B}\n",
@@ -141,6 +144,9 @@ func TestValidate(t *testing.T) {
 		"workflow \"r\" is defined twice":      "github: {owner: a, project: 1, workflows: {r: {prompt: x}, r: {prompt: y}}}\nstatuses: {ready: A, in_progress: B, question: C}\n",
 		// An unset url_env falls back to the main workflow's url.
 		"r.dispatcher.webhook: set url_env": "dispatcher: {webhook: {url: 'https://t3/a'}}\ngithub: {owner: a, project: 1, workflows: {r: {prompt: x, dispatcher: {webhook: {url_env: T3AW_TEST_UNSET}}}}}\nstatuses: {ready: A, in_progress: B, question: C}\n",
+		// Two workflows share a URL while the main workflow uses the CLI.
+		"github/r posts there":   "dispatcher: {type: cli, cli: {provider: p, model: m}}\ngithub: {owner: a, project: 1, workflows: {r: {prompt: x, dispatcher: {type: webhook, webhook: {url: 'https://t3/r'}}}, s: {prompt: y, dispatcher: {type: webhook, webhook: {url: 'https://t3/r'}}}}}\nstatuses: {ready: A, in_progress: B, question: C}\n",
+		"recursive YAML aliases": "github: {owner: a, project: 1, workflows: {review: &w {prompt: *w}}}\nstatuses: {ready: A, in_progress: B, question: C}\n",
 	}
 	for want, content := range cases {
 		dir := t.TempDir()
@@ -278,6 +284,10 @@ github:
       dispatcher:
         type: cli
         cli: {provider: p, model: m}
+    staged:
+      # Disabled until it has a T3 Code task of its own.
+      enabled: false
+      prompt: "Later"
 `)
 	// A workflow in the local file is merged into the committed one.
 	write(t, dir, LocalFileName, "github:\n  workflows:\n    review:\n      enabled: false\n      dispatcher:\n        cli: {options: {effort: high}}\n")
@@ -285,7 +295,7 @@ github:
 	if err != nil {
 		t.Fatal(err)
 	}
-	if n := len(cfg.Trackers()); n != 2 {
+	if n := len(cfg.Trackers()); n != 3 {
 		t.Fatalf("trackers = %d", n)
 	}
 	main, _ := cfg.Tracker(TrackerGitHub)
@@ -305,7 +315,8 @@ github:
 	if main.Dispatcher.Type != DispatcherWebhook || main.Prompt != DefaultPrompts[TrackerGitHub] || !main.Enabled {
 		t.Errorf("the workflow must not leak into the main one: %+v", main)
 	}
-	want := []string{"In Progress", "Needs Info", "Ready", "In Review", "Approved", "Reviewing"}
+	// The review is disabled: its statuses are not polled.
+	want := []string{"In Progress", "Needs Info", "Ready", "In Review"}
 	if got := cfg.StatusNames(TrackerGitHub); strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Errorf("status names = %v", got)
 	}

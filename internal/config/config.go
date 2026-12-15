@@ -249,7 +249,12 @@ func (o Overlay) apply(d *Dispatcher) error {
 // decodeStrict decodes n onto v, rejecting unknown keys (n.Decode would
 // accept them).
 func decodeStrict(n *yaml.Node, v any) error {
-	raw, err := yaml.Marshal(unalias(n))
+	budget := 10000
+	n, err := unalias(n, &budget)
+	if err != nil {
+		return err
+	}
+	raw, err := yaml.Marshal(n)
 	if err != nil {
 		return err
 	}
@@ -262,8 +267,12 @@ func decodeStrict(n *yaml.Node, v any) error {
 }
 
 // unalias returns a copy of n with its aliases replaced by the nodes they
-// refer to, whose anchors may lie outside n.
-func unalias(n *yaml.Node) *yaml.Node {
+// refer to, whose anchors may lie outside n. It copies at most budget nodes,
+// which also ends recursive aliases.
+func unalias(n *yaml.Node, budget *int) (*yaml.Node, error) {
+	if *budget--; *budget < 0 {
+		return nil, fmt.Errorf("line %d: too many or recursive YAML aliases", n.Line)
+	}
 	if n.Kind == yaml.AliasNode {
 		n = n.Alias
 	}
@@ -271,9 +280,12 @@ func unalias(n *yaml.Node) *yaml.Node {
 	c.Anchor = ""
 	c.Content = make([]*yaml.Node, len(n.Content))
 	for i, k := range n.Content {
-		c.Content[i] = unalias(k)
+		var err error
+		if c.Content[i], err = unalias(k, budget); err != nil {
+			return nil, err
+		}
 	}
-	return &c
+	return &c, nil
 }
 
 // Filters narrow down which issues in the ready status are picked up.
@@ -554,6 +566,7 @@ func (c *Config) Validate() error {
 		}
 		c.validateTracker(name, o, ts, add)
 		c.trackers = append(c.trackers, ts)
+		hooks := []TrackerSettings{ts} // workflows checked for a shared webhook
 		for _, wf := range slices.Sorted(maps.Keys(o.Workflows)) {
 			key := name + ".workflows." + wf
 			wo := o.Workflows[wf]
@@ -571,9 +584,10 @@ func (c *Config) Validate() error {
 			if strings.TrimSpace(wo.Prompt) == "" {
 				add("%s.prompt: required (the built-in prompt is the main workflow's)", key)
 			}
-			if d, main := ws.Dispatcher, ts.Dispatcher; d.Type == DispatcherWebhook && main.Type == DispatcherWebhook && sameWebhook(d, main) {
-				add("%s.dispatcher.webhook: set url_env or url of its own; every workflow needs its own T3 Code task", key)
+			if i := slices.IndexFunc(hooks, func(h TrackerSettings) bool { return sameWebhook(ws, h) }); i >= 0 {
+				add("%s.dispatcher.webhook: set url_env or url of its own, %s posts there; every workflow needs its own T3 Code task", key, hooks[i].Name)
 			}
+			hooks = append(hooks, ws)
 			if ws.Dispatcher.CLI.Title == ts.Dispatcher.CLI.Title {
 				// Its own title keeps the CLI from continuing the main
 				// workflow's thread when the item's branch exists.
@@ -589,15 +603,20 @@ func (c *Config) Validate() error {
 	return nil
 }
 
-// sameWebhook reports whether two webhook dispatchers post to the same
-// URL, as configured or as resolved from the environment.
-func sameWebhook(a, b Dispatcher) bool {
-	if a.Webhook.URL == b.Webhook.URL && a.Webhook.URLEnv == b.Webhook.URLEnv {
+// sameWebhook reports whether two enabled workflows post to the same
+// webhook URL, as configured or as resolved from the environment. A
+// disabled workflow may wait for its own T3 Code task.
+func sameWebhook(a, b TrackerSettings) bool {
+	d, e := a.Dispatcher, b.Dispatcher
+	if !a.Enabled || !b.Enabled || d.Type != DispatcherWebhook || e.Type != DispatcherWebhook {
+		return false
+	}
+	if d.Webhook.URL == e.Webhook.URL && d.Webhook.URLEnv == e.Webhook.URLEnv {
 		return true
 	}
-	u, errA := a.WebhookURL()
-	v, errB := b.WebhookURL()
-	return errA == nil && errB == nil && u == v
+	u, errD := d.WebhookURL()
+	v, errE := e.WebhookURL()
+	return errD == nil && errE == nil && u == v
 }
 
 // overrides returns the section of a configured tracker, or nil.
@@ -759,11 +778,12 @@ func sortedKeys(m map[string]string) []string {
 // further workflows by name. It is filled by Validate (and Load).
 func (c *Config) Trackers() []TrackerSettings { return c.trackers }
 
-// StatusNames returns the status names of every workflow of a tracker.
+// StatusNames returns the status names of every enabled workflow of a
+// tracker.
 func (c *Config) StatusNames(tracker string) []string {
 	var names []string
 	for _, t := range c.trackers {
-		if t.Tracker == tracker {
+		if t.Tracker == tracker && t.Enabled {
 			for _, role := range t.RoleNames() {
 				if !slices.Contains(names, t.Statuses[role]) {
 					names = append(names, t.Statuses[role])

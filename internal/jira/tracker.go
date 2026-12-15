@@ -5,9 +5,7 @@ package jira
 import (
 	"context"
 	"fmt"
-	"maps"
 	"os/exec"
-	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -38,10 +36,9 @@ type Options struct {
 	Timeout time.Duration
 	// Statuses maps status roles to Jira status names.
 	Statuses map[string]string
-	// Others are the status names of the project's other workflows. They are
-	// polled too, so that a work item in one of them stays on the board and
-	// keeps its earlier session. Names Jira does not know are left out; the
-	// other workflow reports them.
+	// Others are the status names of the project's other enabled workflows.
+	// They are polled too, so that a work item in one of them stays on the
+	// board and keeps its earlier session.
 	Others []string
 	// Run replaces the command runner (tests).
 	Run RunFunc
@@ -101,26 +98,24 @@ func Open(ctx context.Context, o Options) (*Tracker, error) {
 }
 
 // resolveStatuses checks every configured status name and the query in one
-// search; only if that fails, it looks for the culprit. Statuses of other
-// workflows that Jira does not know are left out; their workflow reports them.
+// search; only if that fails, it looks for the culprit.
 func (t *Tracker) resolveStatuses(ctx context.Context, roles map[string]string, others []string) error {
-	var own []string
-	for _, role := range orderedRoles(roles) {
-		own = append(own, roles[role])
-	}
-	watch := func(others []string) {
-		st := prompt.Statuses{Names: map[string]string{}, IDs: map[string]string{}}
-		t.canonical = map[string]string{}
-		for _, name := range append(slices.Clone(own), others...) {
-			if _, ok := t.canonical[strings.ToLower(name)]; !ok {
-				t.canonical[strings.ToLower(name)] = name
-				st.All = append(st.All, name)
-			}
+	st := prompt.Statuses{Names: map[string]string{}, IDs: map[string]string{}}
+	t.canonical = map[string]string{}
+	watch := func(name string) {
+		if _, ok := t.canonical[strings.ToLower(name)]; !ok {
+			t.canonical[strings.ToLower(name)] = name
+			st.All = append(st.All, name)
 		}
-		maps.Copy(st.Names, roles)
-		t.statuses = st
 	}
-	watch(others)
+	for _, role := range orderedRoles(roles) {
+		st.Names[role] = roles[role]
+		watch(roles[role])
+	}
+	for _, name := range others {
+		watch(name)
+	}
+	t.statuses = st
 	err := t.acli.Check(ctx, t.scope())
 	if err == nil {
 		return nil
@@ -131,17 +126,13 @@ func (t *Tracker) resolveStatuses(ctx context.Context, roles map[string]string, 
 			missing = append(missing, fmt.Sprintf("statuses.%s: %q", role, roles[role]))
 		}
 	}
+	for _, name := range others {
+		if t.acli.Check(ctx, "status = "+Quote(name)) != nil {
+			missing = append(missing, fmt.Sprintf("%q (of another workflow; fix it or set its enabled: false)", name))
+		}
+	}
 	if len(missing) > 0 {
 		return fmt.Errorf("statuses not found in Jira (%s):\n  - %s", t.site, strings.Join(missing, "\n  - "))
-	}
-	known := slices.DeleteFunc(slices.Clone(others), func(name string) bool {
-		return t.acli.Check(ctx, "status = "+Quote(name)) != nil
-	})
-	if len(known) < len(others) {
-		watch(known)
-		if err = t.acli.Check(ctx, t.scope()); err == nil {
-			return nil
-		}
 	}
 	if t.jql != "" {
 		return fmt.Errorf("the Jira query for project %s failed (check jira.jql): %w", t.project.Key, err)
