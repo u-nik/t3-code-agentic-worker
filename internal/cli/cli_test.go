@@ -619,3 +619,27 @@ func TestJiraReviewWorkflow(t *testing.T) {
 		t.Errorf("status of the main workflow (%v):\n%s", err, out)
 	}
 }
+
+func TestConcurrencyGroupsInValidateAndStatus(t *testing.T) {
+	dir, _, _, _ := setupWith(t, config.TrackerJira)
+	cfgPath := filepath.Join(dir, config.FileName)
+	raw, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := strings.Replace(string(raw), "concurrency: 2\n", "concurrency_groups: {build: {concurrency: 1, workflows: [jira]}}\n", 1)
+	if err := os.WriteFile(cfgPath, []byte(cfg), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out, err := run(t, "validate", "-c", cfgPath)
+	if err != nil || !strings.Contains(out, "concurrency: no overall limit") || !strings.Contains(out, "group build: at most 1 (shared by jira)") {
+		t.Fatalf("validate (%v):\n%s", err, out)
+	}
+	if out, err := run(t, "run", "--once", "-c", cfgPath); err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	out, err = run(t, "status", "-c", cfgPath)
+	if err != nil || !strings.Contains(out, "Sessions started by t3aw: 1\n") || !strings.Contains(out, "group build: 1 of at most 1") {
+		t.Errorf("status (%v):\n%s", err, out)
+	}
+}

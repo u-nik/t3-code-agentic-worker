@@ -1,6 +1,7 @@
 // Package worker watches one or more trackers (GitHub, Jira, …) and starts
 // T3 Code sessions for work items in the ready status, up to the configured
-// concurrency, which all trackers share.
+// limits: the overall concurrency, the concurrency groups and each
+// workflow's own.
 package worker
 
 import (
@@ -9,6 +10,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"math"
 	"slices"
 	"strings"
 	"time"
@@ -171,12 +173,15 @@ func (w *Worker) Run(ctx context.Context) error {
 		if src.Settings.Concurrency > 0 {
 			attrs = append(attrs, "max_sessions", src.Settings.Concurrency)
 		}
+		if groups := w.Config.ConcurrencyGroups.Of(src.Name()); len(groups) > 0 {
+			attrs = append(attrs, "concurrency_groups", strings.Join(groups, ","))
+		}
 		if src.Dispatcher != nil {
 			attrs = append(attrs, "dispatcher", src.Dispatcher.Name())
 		}
 		w.Log.Info("watching project", attrs...)
 	}
-	w.Log.Info("worker started", "concurrency", w.Config.Concurrency,
+	w.Log.Info("worker started", "concurrency", limit(w.Config.Concurrency),
 		"interval", w.Config.PollInterval.String(), "state", w.State.Path(), "dry_run", w.DryRun)
 	for _, c := range w.State.Claims() {
 		if _, ok := w.Source(c.TrackerName()); !ok {
@@ -250,9 +255,17 @@ func (w *Worker) reload(ctx context.Context) bool {
 	w.Config = cfg
 	w.Sources = sources
 	w.turn %= len(sources)
-	w.Log.Info("configuration reloaded", "trackers", len(sources), "concurrency", cfg.Concurrency,
+	w.Log.Info("configuration reloaded", "trackers", len(sources), "concurrency", limit(cfg.Concurrency),
 		"interval", cfg.PollInterval.String())
 	return true
+}
+
+// limit logs the overall concurrency: 0 is no cap.
+func limit(n int) any {
+	if n == 0 {
+		return "no limit"
+	}
+	return n
 }
 
 // queue holds the ready items of one source during a tick.
@@ -261,6 +274,9 @@ type queue struct {
 	index int // of src in Sources
 	items []tracker.Item
 	free  int // slots this source may still take; -1 = no own limit
+	// groups are the free slots of the concurrency groups of src, shared
+	// with the queues of the other sources in them.
+	groups []*int
 }
 
 // Tick runs one poll cycle: release finished sessions, then start new ones.
@@ -299,8 +315,19 @@ func (w *Worker) Tick(ctx context.Context) (TickResult, error) {
 		})
 	})
 
+	// The groups count the sessions that are left after every release.
+	groupFree := w.groupFree()
+	for _, q := range queues {
+		for _, g := range w.Config.ConcurrencyGroups.Of(q.src.Name()) {
+			q.groups = append(q.groups, groupFree[g])
+		}
+	}
+
 	res.Running = w.Running()
-	free := w.Config.Concurrency - res.Running
+	free := math.MaxInt // no overall cap
+	if w.Config.Concurrency > 0 {
+		free = w.Config.Concurrency - res.Running
+	}
 	if free > 0 && res.Ready > 0 {
 		if err := w.fill(ctx, queues, free, &res); err != nil {
 			errs = append(errs, err)
@@ -316,7 +343,7 @@ func (w *Worker) Tick(ctx context.Context) (TickResult, error) {
 
 // fill starts sessions for ready items. The sources take turns, also across
 // polls, so that one tracker with a long queue does not starve the others;
-// each source stops at its own limit.
+// each source stops at its own limit and at those of its groups.
 func (w *Worker) fill(ctx context.Context, queues []*queue, free int, res *TickResult) error {
 	n := len(w.Sources)
 	// Start with the source whose turn it is.
@@ -329,7 +356,7 @@ func (w *Worker) fill(ctx context.Context, queues []*queue, free int, res *TickR
 			if free == 0 {
 				break
 			}
-			if q.free == 0 {
+			if q.free == 0 || slices.ContainsFunc(q.groups, func(n *int) bool { return *n <= 0 }) {
 				continue
 			}
 			started, err := w.startNext(ctx, q, res)
@@ -340,6 +367,9 @@ func (w *Worker) fill(ctx context.Context, queues []*queue, free int, res *TickR
 				free--
 				if q.free > 0 {
 					q.free--
+				}
+				for _, n := range q.groups {
+					*n--
 				}
 				w.turn = (q.index + 1) % n
 				progressed = true
@@ -445,6 +475,31 @@ func (w *Worker) Claims(src *Source) []*state.Claim {
 		}
 	}
 	return out
+}
+
+// groupFree returns how many more sessions each concurrency group may start.
+// Like Running, it counts the sessions of the watched workflows only.
+func (w *Worker) groupFree() map[string]*int {
+	free := map[string]*int{}
+	for name, g := range w.Config.ConcurrencyGroups {
+		n := g.Concurrency - w.GroupRunning(name)
+		free[name] = &n
+	}
+	return free
+}
+
+// GroupRunning returns the number of claimed items of the watched workflows
+// in a concurrency group.
+func (w *Worker) GroupRunning(group string) int {
+	n := 0
+	if g := w.Config.ConcurrencyGroups[group]; g != nil {
+		for _, src := range w.Sources {
+			if slices.Contains(g.Workflows, src.Name()) {
+				n += len(w.Claims(src))
+			}
+		}
+	}
+	return n
 }
 
 // sourceFree returns how many more sessions a source may start under its

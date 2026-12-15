@@ -20,6 +20,10 @@ filters:
 # Maximum number of sessions running at the same time. With several trackers
 # the slots are shared: trackers with ready work items take turns.
 concurrency: 2
+# Caps for some workflows together, e.g. the build and a review at one
+# session. With groups, concurrency above is optional.
+# concurrency_groups:
+#   build: {concurrency: 1, workflows: [github, github/review]}
 # How often the trackers are polled.
 poll_interval: 60s
 # Release a slot when a session has been running for longer than this (0 = never).

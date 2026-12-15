@@ -105,35 +105,40 @@ func TestDurations(t *testing.T) {
 
 func TestValidate(t *testing.T) {
 	cases := map[string]string{
-		"github.owner":                         "github: {project: 1}\nstatuses: {ready: A, in_progress: B, question: C}\n",
-		"statuses.question":                    "github: {owner: a, project: 1}\nstatuses: {ready: A, in_progress: B}\n",
-		"cannot be shared":                     "github: {owner: a, project: 1}\nstatuses: {ready: A, in_progress: A, question: C}\n",
-		"lower_snake_case":                     "github: {owner: a, project: 1}\nstatuses: {ready: A, in_progress: B, question: C, In-Review: D}\n",
-		"dispatcher.type":                      minimal + "dispatcher: {type: carrier-pigeon}\n",
-		"webhook dispatcher was removed":       minimal + "dispatcher: {type: webhook}\n",
-		"provider and model":                   minimal + "dispatcher: {type: cli, cli: {provider: claudeAgent}}\n",
-		"needs dispatcher":                     minimal + "dispatcher: {type: cli, cli: {branch: x}}\n",
-		"poll_interval":                        minimal + "poll_interval: 1s\n",
-		"owner/name":                           minimal + "filters: {repositories: [backend]}\n",
-		"github or jira: required":             "statuses: {ready: A, in_progress: B, question: C}\n",
-		"jira.project: required":               "jira: {jql: x}\nstatuses: {ready: A, in_progress: B, question: C}\n",
-		"is not a project key":                 "jira: {project: team-1}\nstatuses: {ready: A, in_progress: B, question: C}\n",
-		"must not contain ORDER BY":            "jira: {project: TEAM, jql: 'labels = a order by rank'}\nstatuses: {ready: A, in_progress: B, question: C}\n",
-		"jira.statuses.question: required":     minimal + "jira: {project: TEAM, statuses: {ready: A, in_progress: B}}\n",
-		"statuses.in_progress and jira.statu":  minimal + "jira: {project: TEAM, statuses: {ready: Ready, in_progress: READY, question: C}}\n",
-		"jira.filters.repositories: not sup":   minimal + "jira: {project: TEAM, filters: {repositories: [a/b]}}\n",
-		"jira.concurrency: must not be neg":    minimal + "jira: {project: TEAM, concurrency: -1}\n",
-		"jira.dispatcher.cli: provider":        minimal + "jira: {project: TEAM, dispatcher: {type: cli, cli: {model: x}}}\n",
-		"field nope not found":                 minimal + "jira: {project: TEAM, dispatcher: {nope: 1}}\n",
-		"statuses: required":                   "jira: {project: TEAM}\n",
-		"worker_id: \"My Mac\"":                minimal + "worker_id: My Mac\n",
-		"review.prompt: required":              "github: {owner: a, project: 1, workflows: {review: {dispatcher: {type: cli}}}}\nstatuses: {ready: A, in_progress: B, question: C}\n",
-		"workflow names must be lower_snake":   "github: {owner: a, project: 1, workflows: {Review: {prompt: x, dispatcher: {type: cli}}}}\nstatuses: {ready: A, in_progress: B, question: C}\n",
-		"workflows cannot be nested":           "github: {owner: a, project: 1, workflows: {r: {prompt: x, dispatcher: {type: cli}, workflows: {s: {}}}}}\nstatuses: {ready: A, in_progress: B, question: C}\n",
-		"field nope not found in type config.": "github: {owner: a, project: 1, workflows: {r: {nope: 1}}}\nstatuses: {ready: A, in_progress: B, question: C}\n",
-		"workflows.r.statuses.question: req":   "github: {owner: a, project: 1, workflows: {r: {prompt: x, dispatcher: {type: cli}, statuses: {ready: R, in_progress: P}}}}\nstatuses: {ready: A, in_progress: B, question: C}\n",
-		"workflow \"r\" is defined twice":      "github: {owner: a, project: 1, workflows: {r: {prompt: x}, r: {prompt: y}}}\nstatuses: {ready: A, in_progress: B, question: C}\n",
-		"recursive YAML aliases":               "github: {owner: a, project: 1, workflows: {review: &w {prompt: *w}}}\nstatuses: {ready: A, in_progress: B, question: C}\n",
+		"github.owner":                          "github: {project: 1}\nstatuses: {ready: A, in_progress: B, question: C}\n",
+		"statuses.question":                     "github: {owner: a, project: 1}\nstatuses: {ready: A, in_progress: B}\n",
+		"cannot be shared":                      "github: {owner: a, project: 1}\nstatuses: {ready: A, in_progress: A, question: C}\n",
+		"lower_snake_case":                      "github: {owner: a, project: 1}\nstatuses: {ready: A, in_progress: B, question: C, In-Review: D}\n",
+		"dispatcher.type":                       minimal + "dispatcher: {type: carrier-pigeon}\n",
+		"webhook dispatcher was removed":        minimal + "dispatcher: {type: webhook}\n",
+		"provider and model":                    minimal + "dispatcher: {type: cli, cli: {provider: claudeAgent}}\n",
+		"needs dispatcher":                      minimal + "dispatcher: {type: cli, cli: {branch: x}}\n",
+		"poll_interval":                         minimal + "poll_interval: 1s\n",
+		"owner/name":                            minimal + "filters: {repositories: [backend]}\n",
+		"github or jira: required":              "statuses: {ready: A, in_progress: B, question: C}\n",
+		"jira.project: required":                "jira: {jql: x}\nstatuses: {ready: A, in_progress: B, question: C}\n",
+		"is not a project key":                  "jira: {project: team-1}\nstatuses: {ready: A, in_progress: B, question: C}\n",
+		"must not contain ORDER BY":             "jira: {project: TEAM, jql: 'labels = a order by rank'}\nstatuses: {ready: A, in_progress: B, question: C}\n",
+		"jira.statuses.question: required":      minimal + "jira: {project: TEAM, statuses: {ready: A, in_progress: B}}\n",
+		"statuses.in_progress and jira.statu":   minimal + "jira: {project: TEAM, statuses: {ready: Ready, in_progress: READY, question: C}}\n",
+		"jira.filters.repositories: not sup":    minimal + "jira: {project: TEAM, filters: {repositories: [a/b]}}\n",
+		"jira.concurrency: must not be neg":     minimal + "jira: {project: TEAM, concurrency: -1}\n",
+		"jira.dispatcher.cli: provider":         minimal + "jira: {project: TEAM, dispatcher: {type: cli, cli: {model: x}}}\n",
+		"field nope not found":                  minimal + "jira: {project: TEAM, dispatcher: {nope: 1}}\n",
+		"statuses: required":                    "jira: {project: TEAM}\n",
+		"worker_id: \"My Mac\"":                 minimal + "worker_id: My Mac\n",
+		"review.prompt: required":               "github: {owner: a, project: 1, workflows: {review: {dispatcher: {type: cli}}}}\nstatuses: {ready: A, in_progress: B, question: C}\n",
+		"workflow names must be lower_snake":    "github: {owner: a, project: 1, workflows: {Review: {prompt: x, dispatcher: {type: cli}}}}\nstatuses: {ready: A, in_progress: B, question: C}\n",
+		"workflows cannot be nested":            "github: {owner: a, project: 1, workflows: {r: {prompt: x, dispatcher: {type: cli}, workflows: {s: {}}}}}\nstatuses: {ready: A, in_progress: B, question: C}\n",
+		"field nope not found in type config.":  "github: {owner: a, project: 1, workflows: {r: {nope: 1}}}\nstatuses: {ready: A, in_progress: B, question: C}\n",
+		"workflows.r.statuses.question: req":    "github: {owner: a, project: 1, workflows: {r: {prompt: x, dispatcher: {type: cli}, statuses: {ready: R, in_progress: P}}}}\nstatuses: {ready: A, in_progress: B, question: C}\n",
+		"workflow \"r\" is defined twice":       "github: {owner: a, project: 1, workflows: {r: {prompt: x}, r: {prompt: y}}}\nstatuses: {ready: A, in_progress: B, question: C}\n",
+		"recursive YAML aliases":                "github: {owner: a, project: 1, workflows: {review: &w {prompt: *w}}}\nstatuses: {ready: A, in_progress: B, question: C}\n",
+		"groups.b.concurrency: must be at le":   minimal + "concurrency_groups: {b: {workflows: [github]}}\n",
+		"groups.b.workflows: required":          minimal + "concurrency_groups: {b: {concurrency: 1}}\n",
+		"\"github/review\" is not a configured": minimal + "concurrency_groups: {b: {concurrency: 1, workflows: [github, github/review]}}\n",
+		"concurrency group \"b\" is defined tw": minimal + "concurrency_groups: {b: {concurrency: 1, workflows: [github]}, b: {concurrency: 2, workflows: [github]}}\n",
+		"concurrency: must be at least 1":       minimal + "concurrency: -1\nconcurrency_groups: {b: {concurrency: 1, workflows: [github]}}\n",
 	}
 	for want, content := range cases {
 		dir := t.TempDir()
@@ -308,6 +313,42 @@ github:
 	want = append(want, "Approved", "Reviewing")
 	if got := cfg.StatusNames(TrackerGitHub, "github/review"); strings.Join(got, ",") != strings.Join(want, ",") {
 		t.Errorf("status names with the review selected = %v", got)
+	}
+}
+
+func TestConcurrencyGroups(t *testing.T) {
+	dir := t.TempDir()
+	path := write(t, dir, FileName, `
+statuses: {ready: Ready, in_progress: In Progress, question: Needs Info}
+concurrency_groups:
+  build:
+    concurrency: 1
+    workflows: [github, github/review]
+github:
+  owner: acme
+  project: 3
+  workflows:
+    review: {prompt: r}
+    classify: {prompt: c}
+`)
+	// A group in the local file is merged into the committed one.
+	write(t, dir, LocalFileName, "concurrency_groups:\n  build:\n    concurrency: 2\n")
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Concurrency != 0 {
+		t.Errorf("with groups there is no overall cap by default, got %d", cfg.Concurrency)
+	}
+	b := cfg.ConcurrencyGroups["build"]
+	if b.Concurrency != 2 || strings.Join(b.Workflows, ",") != "github,github/review" {
+		t.Errorf("build = %+v", b)
+	}
+	if got := cfg.ConcurrencyGroups.Of("github/review"); strings.Join(got, ",") != "build" {
+		t.Errorf("groups of the review = %v", got)
+	}
+	if got := cfg.ConcurrencyGroups.Of("github/classify"); len(got) != 0 {
+		t.Errorf("the classification is in no group, got %v", got)
 	}
 }
 

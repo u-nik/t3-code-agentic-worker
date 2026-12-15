@@ -23,12 +23,12 @@ import (
 	"github.com/u-nik/t3-code-agentic-worker/internal/tracker"
 )
 
-var optionIDs = map[string]string{"Ready": "o-ready", "In Progress": "o-prog", "Needs Info": "o-q", "In Review": "o-rev", "Blocked": "o-fail", "Backlog": "o-back", "Reviewing": "o-rvw", "Approved": "o-ok"}
+var optionIDs = map[string]string{"Ready": "o-ready", "In Progress": "o-prog", "Needs Info": "o-q", "In Review": "o-rev", "Blocked": "o-fail", "Backlog": "o-back", "Reviewing": "o-rvw", "Approved": "o-ok", "To Classify": "o-tc", "Classifying": "o-cl"}
 
 func project() *github.Project {
 	p := &github.Project{ID: "PVT", Host: "github.com", Owner: "acme", Number: 1, Title: "Board", URL: "https://github.com/orgs/acme/projects/1",
 		StatusField: github.Field{ID: "FIELD", Name: "Status"}}
-	for _, n := range []string{"Backlog", "Ready", "In Progress", "Needs Info", "In Review", "Blocked", "Reviewing", "Approved"} {
+	for _, n := range []string{"Backlog", "Ready", "In Progress", "Needs Info", "To Classify", "Classifying", "In Review", "Blocked", "Reviewing", "Approved"} {
 		p.StatusField.Options = append(p.StatusField.Options, github.Option{ID: optionIDs[n], Name: n})
 	}
 	return p
@@ -1082,6 +1082,47 @@ func TestReviewWorkflow(t *testing.T) {
 	}
 	if req := review.reqs[1]; req.Previous != "review-s-acme/app#1" || !strings.Contains(req.ResumePrompt, `back in "In Review" and has been moved to "Reviewing"`) {
 		t.Errorf("review must continue its thread: %q\n%s", req.Previous, req.ResumePrompt)
+	}
+}
+
+func TestConcurrencyGroups(t *testing.T) {
+	board := &fakeBoard{items: []github.Item{
+		issue("a", 1, "Ready"), issue("b", 2, "Ready"), issue("c", 3, "In Review"),
+		issue("d", 4, "To Classify"), issue("e", 5, "To Classify"), issue("f", 6, "To Classify"),
+	}}
+	// The build and the review share one slot; the classification has no cap.
+	w := newWorker(t, `
+concurrency_groups:
+  build: {concurrency: 1, workflows: [github, github/review]}
+github:
+  owner: acme
+  project: 1
+  workflows:
+    classify:
+      statuses: {ready: To Classify, in_progress: Classifying, question: Needs Info, review: In Review}
+      prompt: "Classify {{.issue.ref}}"
+`+strings.TrimPrefix(reviewWorkflow, "\n  workflows:\n"), board, nil, &fakeDispatcher{})
+	tick := func() TickResult {
+		t.Helper()
+		res, err := w.Tick(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res
+	}
+	if res := tick(); !reflect.DeepEqual(res.Started, []string{"acme/app#1", "acme/app#4", "acme/app#5", "acme/app#6"}) || res.Running != 4 {
+		t.Fatalf("started %v running %d", res.Started, res.Running)
+	}
+	if res := tick(); len(res.Started) != 0 {
+		t.Fatalf("the build group is full, started %v", res.Started)
+	}
+	if n := w.GroupRunning("build"); n != 1 {
+		t.Errorf("build group running = %d", n)
+	}
+	// The build asks a question: the review takes the group's slot, it is its turn.
+	board.setStatus("a", "Needs Info")
+	if res := tick(); !reflect.DeepEqual(res.Started, []string{"acme/app#3"}) {
+		t.Fatalf("released %v started %v", res.Released, res.Started)
 	}
 }
 
