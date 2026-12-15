@@ -209,6 +209,7 @@ func setupWith(t *testing.T, trackers ...string) (dir string, gh *fakeGitHub, jf
 		t.Fatal(err)
 	}
 	t.Setenv("GITHUB_TOKEN", "test-token")
+	t.Setenv("T3AW_WEBHOOK_URL", "")
 	return dir, gh, jf, t3
 }
 
@@ -333,6 +334,11 @@ func TestValidateAndPrompt(t *testing.T) {
 	if !strings.Contains(out, "OK") || !strings.Contains(out, "dispatcher:  cli ") || !strings.Contains(out, "thread start … "+dir) {
 		t.Errorf("validate output:\n%s", out)
 	}
+	t.Setenv("T3AW_WEBHOOK_URL", "http://127.0.0.1:3773/api/hooks/h/token")
+	if _, err := run(t, "validate", "-c", cfgPath); err == nil || !strings.Contains(err.Error(), "webhook dispatcher was removed") {
+		t.Errorf("a leftover webhook URL must stop validate, got %v", err)
+	}
+	t.Setenv("T3AW_WEBHOOK_URL", "")
 
 	out, err = run(t, "prompt", "--issue", "2", "-c", cfgPath)
 	if err != nil {

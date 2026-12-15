@@ -3,6 +3,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -210,6 +211,11 @@ func (g *globals) workerInfo() prompt.Worker {
 }
 
 func newDispatcher(cfg *config.Config, d config.Dispatcher) (*dispatch.CLI, error) {
+	// A setup that only set this variable would otherwise switch to the cli
+	// dispatcher unnoticed, maybe without a worktree per session.
+	if os.Getenv("T3AW_WEBHOOK_URL") != "" {
+		return nil, errors.New("T3AW_WEBHOOK_URL is set, but the webhook dispatcher was removed: set up dispatcher.cli (README, \"Dispatcher\") and unset T3AW_WEBHOOK_URL")
+	}
 	c := d.CLI
 	command, err := dispatch.ResolveCommand(c.Command)
 	if err != nil {
