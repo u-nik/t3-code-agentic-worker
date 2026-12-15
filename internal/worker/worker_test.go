@@ -23,12 +23,12 @@ import (
 	"github.com/u-nik/t3-code-agentic-worker/internal/tracker"
 )
 
-var optionIDs = map[string]string{"Ready": "o-ready", "In Progress": "o-prog", "Needs Info": "o-q", "In Review": "o-rev", "Blocked": "o-fail", "Backlog": "o-back"}
+var optionIDs = map[string]string{"Ready": "o-ready", "In Progress": "o-prog", "Needs Info": "o-q", "In Review": "o-rev", "Blocked": "o-fail", "Backlog": "o-back", "Reviewing": "o-rvw", "Approved": "o-ok"}
 
 func project() *github.Project {
 	p := &github.Project{ID: "PVT", Host: "github.com", Owner: "acme", Number: 1, Title: "Board", URL: "https://github.com/orgs/acme/projects/1",
 		StatusField: github.Field{ID: "FIELD", Name: "Status"}}
-	for _, n := range []string{"Backlog", "Ready", "In Progress", "Needs Info", "In Review", "Blocked"} {
+	for _, n := range []string{"Backlog", "Ready", "In Progress", "Needs Info", "In Review", "Blocked", "Reviewing", "Approved"} {
 		p.StatusField.Options = append(p.StatusField.Options, github.Option{ID: optionIDs[n], Name: n})
 	}
 	return p
@@ -169,6 +169,7 @@ type fakeDispatcher struct {
 	fail     map[string]bool // item ref -> fail
 	trackOK  bool
 	sessions map[string]dispatch.SessionState
+	prefix   string // of the session ids
 }
 
 func (d *fakeDispatcher) Name() string { return "fake" }
@@ -186,7 +187,7 @@ func (d *fakeDispatcher) Dispatch(_ context.Context, req dispatch.Request) (disp
 		return dispatch.Session{}, errors.New("dispatch failed")
 	}
 	d.reqs = append(d.reqs, req)
-	return dispatch.Session{ID: "s-" + ref(req), Trackable: d.trackOK}, nil
+	return dispatch.Session{ID: d.prefix + "s-" + ref(req), Trackable: d.trackOK}, nil
 }
 
 type trackingDispatcher struct{ *fakeDispatcher }
@@ -220,7 +221,7 @@ func newWorker(t *testing.T, cfgYAML string, board *fakeBoard, jf *jiratest.Fake
 	dir := t.TempDir()
 	path := filepath.Join(dir, config.FileName)
 	sections := ""
-	if board != nil {
+	if board != nil && !strings.Contains(cfgYAML, "github:") {
 		sections += "github: {owner: acme, project: 1}\n"
 	}
 	if jf != nil && !strings.Contains(cfgYAML, "jira:") {
@@ -244,11 +245,11 @@ func newWorker(t *testing.T, cfgYAML string, board *fakeBoard, jf *jiratest.Fake
 	}
 	for _, ts := range cfg.Trackers() {
 		var tr tracker.Tracker
-		switch ts.Name {
+		switch ts.Tracker {
 		case config.TrackerGitHub:
 			tr, err = github.NewTracker(board, project(), ts.Statuses)
 		case config.TrackerJira:
-			tr, err = jira.Open(context.Background(), jira.Options{Project: cfg.Jira.Project, OrderBy: cfg.Jira.OrderBy, Statuses: ts.Statuses, Run: jf.Run})
+			tr, err = jira.Open(context.Background(), jira.Options{Project: cfg.Jira.Project, OrderBy: cfg.Jira.OrderBy, Statuses: ts.Statuses, Others: cfg.StatusNames(ts.Tracker), Run: jf.Run})
 		}
 		if err != nil {
 			t.Fatal(err)
@@ -714,10 +715,10 @@ func TestClosedIssueForgetsPreviousSession(t *testing.T) {
 	if res, _ := w.Tick(context.Background()); len(res.Released) != 2 {
 		t.Fatalf("released %v", res.Released)
 	}
-	if _, ok := w.State.Previous("a"); ok {
+	if _, ok := w.State.Previous("github", "a"); ok {
 		t.Error("a closed issue must not keep its session")
 	}
-	if _, ok := w.State.Previous("b"); !ok {
+	if _, ok := w.State.Previous("github", "b"); !ok {
 		t.Error("an issue in review must keep its session for review feedback")
 	}
 }
@@ -771,7 +772,7 @@ func TestJiraLifecycle(t *testing.T) {
 	// Done: out of the watched statuses, the session is forgotten.
 	jf.SetStatus("TEAM-1", "Done")
 	_, _ = w.Tick(context.Background())
-	if _, ok := w.State.Previous("jira:1"); ok {
+	if _, ok := w.State.Previous("jira", "jira:1"); ok {
 		t.Error("a done work item must not keep its session")
 	}
 }
@@ -1010,5 +1011,128 @@ func TestReloadKeepsSlotsOfRemovedTrackerAndReplacedDispatcher(t *testing.T) {
 	}
 	if len(w.Sources) != 1 || w.Sources[0].Name() != config.TrackerJira {
 		t.Errorf("the removed tracker must go once drained: %d sources", len(w.Sources))
+	}
+}
+
+const reviewWorkflow = `
+  workflows:
+    review:
+      statuses: {ready: In Review, in_progress: Reviewing, question: Needs Info, changes: Ready, approved: Approved}
+      prompt: "Review {{.issue.ref}}, then set {{.status.approved}} or {{.status.changes}}"
+`
+
+func TestReviewWorkflow(t *testing.T) {
+	board := &fakeBoard{items: []github.Item{issue("a", 1, "Ready")}}
+	build := trackingDispatcher{&fakeDispatcher{trackOK: true, sessions: map[string]dispatch.SessionState{}}}
+	review := trackingDispatcher{&fakeDispatcher{trackOK: true, sessions: map[string]dispatch.SessionState{}, prefix: "review-"}}
+	w := newWorker(t, "concurrency: 2\ngithub:\n  owner: acme\n  project: 1\n"+reviewWorkflow, board, nil, build)
+	if len(w.Sources) != 2 || w.Sources[1].Name() != "github/review" {
+		t.Fatalf("sources = %v", w.Sources)
+	}
+	w.Sources[1].Dispatcher = review
+	tick := func() TickResult {
+		t.Helper()
+		res, err := w.Tick(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res
+	}
+	done := dispatch.SessionState{Status: "completed"}
+
+	if res := tick(); !reflect.DeepEqual(res.Started, []string{"acme/app#1"}) || len(build.reqs) != 1 {
+		t.Fatalf("build: started %v", res.Started)
+	}
+	// The pull request is ready; the review waits until the build thread is idle.
+	board.setStatus("a", "In Review")
+	if res := tick(); len(res.Started) != 0 {
+		t.Fatalf("the review must wait for the build thread: %+v", res)
+	}
+	build.sessions["s-acme/app#1"] = done
+	if res := tick(); !reflect.DeepEqual(res.Released, []string{"acme/app#1"}) || !reflect.DeepEqual(res.Started, []string{"acme/app#1"}) {
+		t.Fatalf("review: released %v started %v", res.Released, res.Started)
+	}
+	if req := review.reqs[0]; req.Prompt != "Review acme/app#1, then set Approved or Ready" || req.Previous != "" {
+		t.Errorf("review request: %q, previous %q", req.Prompt, req.Previous)
+	}
+	if last := board.sets[len(board.sets)-1]; last != "a=Reviewing" {
+		t.Errorf("sets = %v", board.sets)
+	}
+	if c := w.State.Claims(); len(c) != 1 || c[0].TrackerName() != "github/review" {
+		t.Errorf("claims = %+v", c)
+	}
+
+	// The review asks for changes: the build thread continues.
+	board.setStatus("a", "Ready")
+	review.sessions["review-s-acme/app#1"] = done
+	if res := tick(); !reflect.DeepEqual(res.Released, []string{"acme/app#1"}) {
+		t.Fatalf("released %v", res.Released)
+	}
+	if res := tick(); !reflect.DeepEqual(res.Started, []string{"acme/app#1"}) {
+		t.Fatalf("started %v", res.Started)
+	}
+	if req := build.reqs[1]; req.Previous != "s-acme/app#1" || !strings.Contains(req.ResumePrompt, `back in "Ready"`) {
+		t.Errorf("build must continue its thread: %q\n%s", req.Previous, req.ResumePrompt)
+	}
+
+	// Ready for review again: the review continues its thread.
+	board.setStatus("a", "In Review")
+	if res := tick(); !reflect.DeepEqual(res.Started, []string{"acme/app#1"}) {
+		t.Fatalf("started %v", res.Started)
+	}
+	if req := review.reqs[1]; req.Previous != "review-s-acme/app#1" || !strings.Contains(req.ResumePrompt, `back in "In Review" and has been moved to "Reviewing"`) {
+		t.Errorf("review must continue its thread: %q\n%s", req.Previous, req.ResumePrompt)
+	}
+}
+
+func TestWorkflowsWithTheSameReadyStatusStartAnItemOnce(t *testing.T) {
+	board := &fakeBoard{items: []github.Item{issue("a", 1, "Ready", "bug"), issue("b", 2, "Ready", "bug")}}
+	d := &fakeDispatcher{fail: map[string]bool{"acme/app#1": true}}
+	w := newWorker(t, `concurrency: 2
+github:
+  owner: acme
+  project: 1
+  workflows:
+    bugs:
+      filters: {labels: [bug]}
+      prompt: "Fix {{.issue.ref}}"
+`, board, nil, d)
+	w.DryRun = true
+	res, err := w.Tick(context.Background())
+	if err != nil || !reflect.DeepEqual(res.WouldStart, []string{"acme/app#1", "acme/app#2"}) {
+		t.Fatalf("dry run (%v): would start %v", err, res.WouldStart)
+	}
+	w.DryRun = false
+	res, err = w.Tick(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// #1 fails once: the other workflow does not try it again in this poll.
+	if !reflect.DeepEqual(res.Started, []string{"acme/app#2"}) || !reflect.DeepEqual(res.Failed, []string{"acme/app#1"}) || len(d.reqs) != 1 {
+		t.Fatalf("started %v, failed %v, %d requests", res.Started, res.Failed, len(d.reqs))
+	}
+}
+
+func TestJiraWorkflowKeepsTheBuildSession(t *testing.T) {
+	jf := jiratest.New(jiraIssue(1, "Ready"))
+	jf.Statuses = append(jf.Statuses, "Reviewing", "Approved")
+	d := trackingDispatcher{&fakeDispatcher{trackOK: true, sessions: map[string]dispatch.SessionState{}}}
+	w := newWorker(t, "concurrency: 2\njira:\n  project: TEAM\n"+reviewWorkflow, nil, jf, d)
+	if _, err := w.Tick(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	jf.SetStatus("TEAM-1", "In Review")
+	d.sessions["s-TEAM-1"] = dispatch.SessionState{Status: "completed"}
+	if res, _ := w.Tick(context.Background()); !reflect.DeepEqual(res.Started, []string{"TEAM-1"}) {
+		t.Fatalf("review: started %v", res.Started)
+	}
+	d.sessions = map[string]dispatch.SessionState{} // the review thread works
+	// "Reviewing" is not a status of the build workflow, but the work item
+	// is still on its board and keeps its build session.
+	if _, err := w.Tick(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := w.State.Previous("jira", "jira:1"); !ok {
+		t.Error("the build session must be kept while the work item is in review")
 	}
 }

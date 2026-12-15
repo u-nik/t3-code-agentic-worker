@@ -100,6 +100,14 @@ func TestOpenErrors(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), `statuses.ready: "Selected"`) || !strings.Contains(err.Error(), `statuses.question: "Wait"`) || strings.Contains(err.Error(), "in_progress") {
 		t.Fatalf("unknown statuses: %v", err)
 	}
+	// Statuses of other workflows are watched too and must exist.
+	if all := open(t, fake(), Options{Others: []string{"Done"}}).Statuses().All; !slices.Contains(all, "Done") {
+		t.Errorf("watched statuses = %v", all)
+	}
+	_, err = Open(context.Background(), Options{Project: "TEAM", Run: fake().Run, Statuses: roles, Others: []string{"Reviewing"}})
+	if err == nil || !strings.Contains(err.Error(), `"Reviewing" (of another workflow`) {
+		t.Fatalf("unknown status of another workflow: %v", err)
+	}
 
 	f = fake()
 	f.LoggedOut = true
@@ -154,29 +162,19 @@ func TestIssueDataAndDefaultPrompts(t *testing.T) {
 	if data["key"] != "TEAM-1" || data["number"] != 1 || data["author"] != "Grace" || data["slug"] != "first" || data["type"] != "Story" {
 		t.Errorf("issue data = %v", data)
 	}
-	for _, k := range tr.IssueFields() {
-		if _, ok := data[k]; !ok {
-			t.Errorf("IssueFields lists %q, which IssueData lacks", k)
-		}
-	}
 	w := prompt.Worker{Name: "t3aw", Version: "1"}
 	it, body := tr.Sample()
-	modes := map[string]prompt.Data{
-		"sample":       prompt.New(Name, tr.ProjectData(), tr.IssueData(it, body), tr.Statuses(), w),
-		"placeholders": prompt.New(Name, tr.ProjectData(), prompt.PlaceholderIssue(tr.IssueFields()), tr.Statuses(), w),
-	}
-	for name, d := range modes {
-		for _, tmpl := range []string{config.DefaultPrompts[Name], config.DefaultResumePrompts[Name], config.DefaultTitles[Name]} {
-			out, err := prompt.Render("prompt", tmpl, d)
-			if err != nil {
-				t.Fatalf("%s: %v", name, err)
-			}
-			if strings.Contains(out, "gh project") || strings.Contains(out, "<no value>") {
-				t.Errorf("%s: GitHub instructions in the Jira prompt:\n%s", name, out)
-			}
+	sample := prompt.New(Name, tr.ProjectData(), tr.IssueData(it, body), tr.Statuses(), w)
+	for _, tmpl := range []string{config.DefaultPrompts[Name], config.DefaultResumePrompts[Name], config.DefaultTitles[Name]} {
+		out, err := prompt.Render("prompt", tmpl, sample)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(out, "gh project") || strings.Contains(out, "<no value>") {
+			t.Errorf("GitHub instructions in the Jira prompt:\n%s", out)
 		}
 	}
-	out, _ := prompt.Render("prompt", config.DefaultPrompts[Name], modes["sample"])
+	out, _ := prompt.Render("prompt", config.DefaultPrompts[Name], sample)
 	for _, want := range []string{"acli jira workitem transition --key TEAM-42", `"needs info"`, "feature/TEAM-42-sample-work-item"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("prompt misses %q:\n%s", want, out)

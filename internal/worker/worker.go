@@ -33,8 +33,14 @@ type Source struct {
 	draining bool
 }
 
-// Name returns the tracker's name.
-func (s *Source) Name() string { return s.Tracker.Name() }
+// Name returns the tracker's name, or tracker/workflow for a further
+// workflow of the tracker. Claims and sessions belong to it.
+func (s *Source) Name() string {
+	if s.Settings.Workflow != "" {
+		return s.Tracker.Name() + "/" + s.Settings.Workflow
+	}
+	return s.Tracker.Name()
+}
 
 // Worker runs the poll loop.
 type Worker struct {
@@ -57,12 +63,13 @@ type Worker struct {
 	Reload func(ctx context.Context) (*config.Config, []*Source, error)
 
 	// observers check the sessions of dispatchers a reload replaced, by
-	// dispatcher name, so that sessions they started keep their slots.
+	// source and dispatcher name (observerKey), so that sessions they
+	// started keep their slots.
 	observers map[string]dispatch.SessionTracker
 	backoff   map[string]retry  // item id -> retry state after failed starts
 	turn      int               // index of the source whose turn it is to start next
 	waiting   map[string]string // item id -> the blockers last logged for it
-	// paused holds, by tracker name, until when a tracker starts no sessions
+	// paused holds, by source name, until when a source starts no sessions
 	// because one of its threads hit a usage limit.
 	paused map[string]time.Time
 }
@@ -171,6 +178,12 @@ func (w *Worker) Run(ctx context.Context) error {
 	}
 	w.Log.Info("worker started", "concurrency", w.Config.Concurrency,
 		"interval", w.Config.PollInterval.String(), "state", w.State.Path(), "dry_run", w.DryRun)
+	for _, c := range w.State.Claims() {
+		if _, ok := w.Source(c.TrackerName()); !ok {
+			w.Log.Warn("work item claimed by a tracker or workflow that is not running; no other workflow takes it until that one runs again and releases it",
+				"issue", c.IssueRef, "tracker", c.TrackerName())
+		}
+	}
 	ticker := time.NewTicker(w.Config.PollInterval.Duration)
 	defer ticker.Stop()
 	for {
@@ -226,7 +239,7 @@ func (w *Worker) reload(ctx context.Context) bool {
 			if w.observers == nil {
 				w.observers = map[string]dispatch.SessionTracker{}
 			}
-			w.observers[src.Dispatcher.Name()] = st
+			w.observers[observerKey(src.Name(), src.Dispatcher.Name())] = st
 		}
 		if !slices.ContainsFunc(sources, func(s *Source) bool { return s.Name() == src.Name() }) && len(w.Claims(src)) > 0 {
 			src.draining = true
@@ -347,6 +360,12 @@ func (w *Worker) startNext(ctx context.Context, q *queue, res *TickResult) (bool
 		q.items = q.items[1:]
 		if err := ctx.Err(); err != nil {
 			return false, err
+		}
+		if w.State.Has(it.ID) || w.DryRun && slices.Contains(res.WouldStart, it.Ref) {
+			continue // another workflow with the same ready status took it
+		}
+		if r, ok := w.backoff[it.ID]; ok && w.now().Before(r.until) {
+			continue // it failed in another workflow's queue during this poll
 		}
 		blocked, err := w.blocked(ctx, q.src, it)
 		if err != nil {
@@ -552,8 +571,10 @@ func (w *Worker) sessionTracker(src *Source, c *state.Claim) dispatch.SessionTra
 	if st, ok := src.Dispatcher.(dispatch.SessionTracker); ok && src.Dispatcher.Name() == c.Dispatcher {
 		return st
 	}
-	return w.observers[c.Dispatcher]
+	return w.observers[observerKey(src.Name(), c.Dispatcher)]
 }
+
+func observerKey(source, dispatcher string) string { return source + " " + dispatcher }
 
 // forgetFinished drops the previous sessions of a source's items that cannot
 // come back to ready: closed, archived or no longer on the board.
@@ -601,13 +622,6 @@ func (w *Worker) data(src *Source, it tracker.Item, body string) prompt.Data {
 	return prompt.New(t.Name(), t.ProjectData(), t.IssueData(it, body), t.Statuses(), w.Info)
 }
 
-// Placeholders returns the template data for the prompt of a T3 Code webhook
-// task: issue fields are webhook placeholders.
-func (w *Worker) Placeholders(src *Source) prompt.Data {
-	t := src.Tracker
-	return prompt.New(t.Name(), t.ProjectData(), prompt.PlaceholderIssue(t.IssueFields()), t.Statuses(), w.Info)
-}
-
 // Request renders the dispatch request for an item.
 func (w *Worker) Request(ctx context.Context, src *Source, it tracker.Item) (dispatch.Request, error) {
 	body, err := src.Tracker.Body(ctx, it)
@@ -632,7 +646,6 @@ func (w *Worker) Request(ctx context.Context, src *Source, it tracker.Item) (dis
 		return dispatch.Request{}, err
 	}
 	return dispatch.Request{
-		DispatchID:   fmt.Sprintf("%s:%d", it.ID, w.now().Unix()),
 		Data:         data,
 		Prompt:       text,
 		Title:        title,
@@ -662,7 +675,7 @@ func (w *Worker) start(ctx context.Context, src *Source, it tracker.Item) error 
 	if err != nil {
 		return err
 	}
-	if prev, ok := w.State.Previous(it.ID); ok && prev.Trackable && prev.Dispatcher == src.Dispatcher.Name() {
+	if prev, ok := w.State.Previous(src.Name(), it.ID); ok && prev.Trackable && prev.Dispatcher == src.Dispatcher.Name() {
 		req.Previous = prev.SessionID
 	}
 	// Finish pin + claim + dispatch + revert even if shutdown starts meanwhile.

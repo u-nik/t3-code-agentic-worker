@@ -35,17 +35,8 @@ func TestMissingKeyIsError(t *testing.T) {
 	}
 }
 
-func TestPlaceholderIssue(t *testing.T) {
-	data := New("jira", map[string]any{}, PlaceholderIssue([]string{"key", "labels"}), Statuses{Names: map[string]string{"review": "In Review"}}, Worker{})
-	out, err := Render("prompt", `Work item {{.issue.key}} labels {{join .issue.labels ", "}} -> {{.status.review}}`, data)
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := "Work item {{body.issue.key}} labels {{body.issue.labels}} -> In Review"
-	if out != want {
-		t.Errorf("got  %q\nwant %q", out, want)
-	}
-	if data["statuses"] == nil {
+func TestStatusesNotNil(t *testing.T) {
+	if New("jira", nil, nil, Statuses{}, Worker{})["statuses"] == nil {
 		t.Error("statuses must be an empty list, not nil")
 	}
 }

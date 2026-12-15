@@ -27,14 +27,14 @@ type CLI struct {
 	Worktree string
 	Timeout  time.Duration
 
-	// run executes the command; replaced in tests.
-	run func(ctx context.Context, stdin string, name string, args ...string) ([]byte, error)
+	// Run executes the command (default: os/exec); tests replace it.
+	Run func(ctx context.Context, stdin string, name string, args ...string) ([]byte, error)
 }
 
 // NewCLI creates a CLI dispatcher.
 func NewCLI(c CLI) *CLI {
-	if c.run == nil {
-		c.run = runCommand
+	if c.Run == nil {
+		c.Run = runCommand
 	}
 	return &c
 }
@@ -303,7 +303,7 @@ func (c *CLI) SessionState(ctx context.Context, id string) (SessionState, error)
 func (c *CLI) t3(ctx context.Context, stdin string, args ...string) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, c.Timeout)
 	defer cancel()
-	return c.run(ctx, stdin, c.Command, args...)
+	return c.Run(ctx, stdin, c.Command, args...)
 }
 
 func runCommand(ctx context.Context, stdin string, name string, args ...string) ([]byte, error) {

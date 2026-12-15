@@ -13,3 +13,11 @@ github:
   # resume_prompt) can be set here for GitHub only. Also:
   # enabled: false             # keep GitHub configured but switched off
   # concurrency: 1             # at most this many of the shared sessions
+  # Further workflows on this board, e.g. a review of the agent's pull
+  # requests. Each takes the items in its own ready status. prompt is
+  # required; the other settings fall back to this section's.
+  # workflows:
+  #   review:
+  #     statuses: {ready: In Review, in_progress: Reviewing, …}   # its own (README: Workflows)
+  #     prompt: |
+  #       Review the pull request of …, then set "{{.status.approved}}" or "{{.status.changes}}".

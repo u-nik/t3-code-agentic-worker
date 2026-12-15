@@ -36,6 +36,10 @@ type Options struct {
 	Timeout time.Duration
 	// Statuses maps status roles to Jira status names.
 	Statuses map[string]string
+	// Others are the status names of the project's other enabled workflows.
+	// They are polled too, so that a work item in one of them stays on the
+	// board and keeps its earlier session.
+	Others []string
 	// Run replaces the command runner (tests).
 	Run RunFunc
 }
@@ -87,7 +91,7 @@ func Open(ctx context.Context, o Options) (*Tracker, error) {
 		return nil, fmt.Errorf("loading Jira project %s: %w", o.Project, err)
 	}
 	t.project = p
-	if err := t.resolveStatuses(ctx, o.Statuses); err != nil {
+	if err := t.resolveStatuses(ctx, o.Statuses, o.Others); err != nil {
 		return nil, err
 	}
 	return t, nil
@@ -95,16 +99,21 @@ func Open(ctx context.Context, o Options) (*Tracker, error) {
 
 // resolveStatuses checks every configured status name and the query in one
 // search; only if that fails, it looks for the culprit.
-func (t *Tracker) resolveStatuses(ctx context.Context, roles map[string]string) error {
+func (t *Tracker) resolveStatuses(ctx context.Context, roles map[string]string, others []string) error {
 	st := prompt.Statuses{Names: map[string]string{}, IDs: map[string]string{}}
 	t.canonical = map[string]string{}
-	for _, role := range orderedRoles(roles) {
-		name := roles[role]
-		st.Names[role] = name
+	watch := func(name string) {
 		if _, ok := t.canonical[strings.ToLower(name)]; !ok {
 			t.canonical[strings.ToLower(name)] = name
 			st.All = append(st.All, name)
 		}
+	}
+	for _, role := range orderedRoles(roles) {
+		st.Names[role] = roles[role]
+		watch(roles[role])
+	}
+	for _, name := range others {
+		watch(name)
 	}
 	t.statuses = st
 	err := t.acli.Check(ctx, t.scope())
@@ -115,6 +124,11 @@ func (t *Tracker) resolveStatuses(ctx context.Context, roles map[string]string) 
 	for _, role := range orderedRoles(roles) {
 		if t.acli.Check(ctx, "status = "+Quote(roles[role])) != nil {
 			missing = append(missing, fmt.Sprintf("statuses.%s: %q", role, roles[role]))
+		}
+	}
+	for _, name := range others {
+		if t.acli.Check(ctx, "status = "+Quote(name)) != nil {
+			missing = append(missing, fmt.Sprintf("%q (of another workflow; fix it or set its enabled: false)", name))
 		}
 	}
 	if len(missing) > 0 {
@@ -283,14 +297,6 @@ func (t *Tracker) RemoveLabel(ctx context.Context, it tracker.Item, name string)
 func (t *Tracker) BlockedBy(ctx context.Context, it tracker.Item) ([]string, error) {
 	return t.acli.Blockers(ctx, it.Ref)
 }
-
-var issueFields = []string{
-	"key", "number", "title", "body", "url", "slug", "ref", "type", "priority",
-	"labels", "assignees", "author", "id",
-}
-
-// IssueFields implements tracker.Tracker.
-func (t *Tracker) IssueFields() []string { return issueFields }
 
 // ProjectData implements tracker.Tracker.
 func (t *Tracker) ProjectData() map[string]any {
