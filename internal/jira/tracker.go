@@ -299,6 +299,11 @@ func (t *Tracker) SetStatus(ctx context.Context, it tracker.Item, role string) e
 	return t.acli.Transition(ctx, it.Ref, name)
 }
 
+// Comment implements tracker.Tracker.
+func (t *Tracker) Comment(ctx context.Context, it tracker.Item, body string) error {
+	return t.acli.Comment(ctx, it.Ref, body)
+}
+
 // Labels implements tracker.Tracker.
 func (t *Tracker) Labels(ctx context.Context, it tracker.Item) ([]string, error) {
 	return t.acli.Labels(ctx, it.Ref)

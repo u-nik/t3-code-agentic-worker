@@ -59,6 +59,10 @@ func (b *fakeBoard) AddAssignee(_ context.Context, id, user string) error {
 	b.sets = append(b.sets, id+"@"+user)
 	return nil
 }
+func (b *fakeBoard) AddComment(_ context.Context, id, body string) error {
+	b.sets = append(b.sets, id+":"+body)
+	return nil
+}
 
 func TestResolveStatusesUnknown(t *testing.T) {
 	_, err := ResolveStatuses(map[string]string{"ready": "Todo"}, fixtureProject())

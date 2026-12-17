@@ -29,6 +29,8 @@ type Tracker interface {
 	Body(ctx context.Context, it Item) (string, error)
 	// SetStatus moves an item to the status of a configured role.
 	SetStatus(ctx context.Context, it Item, role string) error
+	// Comment adds a plain-text comment to an item.
+	Comment(ctx context.Context, it Item, body string) error
 	// Labels loads the current labels of an item directly, not from a search
 	// index, so that a label added a moment ago is in it.
 	Labels(ctx context.Context, it Item) ([]string, error)

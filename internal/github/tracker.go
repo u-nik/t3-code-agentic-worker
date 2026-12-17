@@ -42,6 +42,7 @@ type Board interface {
 	Viewer(ctx context.Context) (Viewer, error)
 	IssueAssignees(ctx context.Context, issueNodeID string) ([]string, error)
 	AddAssignee(ctx context.Context, issueNodeID, userID string) error
+	AddComment(ctx context.Context, issueNodeID, body string) error
 }
 
 // Tracker is the GitHub Projects (v2) plugin. It implements tracker.Tracker.
@@ -218,6 +219,15 @@ func (t *Tracker) SetStatus(ctx context.Context, it tracker.Item, role string) e
 		return errors.New("no status configured for role " + role)
 	}
 	return t.board.SetStatus(ctx, t.project, it.ID, id)
+}
+
+// Comment implements tracker.Tracker.
+func (t *Tracker) Comment(ctx context.Context, it tracker.Item, body string) error {
+	is, err := issueOf(it)
+	if err != nil {
+		return err
+	}
+	return t.board.AddComment(ctx, is.NodeID, body)
 }
 
 // Labels implements tracker.Tracker.

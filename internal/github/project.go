@@ -558,3 +558,13 @@ mutation($id: ID!, $users: [ID!]!) {
 func (c *Client) AddAssignee(ctx context.Context, issueNodeID, userID string) error {
 	return c.Do(ctx, addAssigneesMutation, map[string]any{"id": issueNodeID, "users": []string{userID}}, nil)
 }
+
+const addCommentMutation = `
+mutation($id: ID!, $body: String!) {
+  addComment(input: {subjectId: $id, body: $body}) { clientMutationId }
+}`
+
+// AddComment adds a comment to an issue.
+func (c *Client) AddComment(ctx context.Context, issueNodeID, body string) error {
+	return c.Do(ctx, addCommentMutation, map[string]any{"id": issueNodeID, "body": body}, nil)
+}

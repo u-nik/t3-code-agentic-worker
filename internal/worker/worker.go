@@ -632,7 +632,7 @@ func (w *Worker) reconcile(ctx context.Context, src *Source, byID map[string]tra
 				w.limitReached(ctx, src, it, ss.Error)
 			case !ss.Active:
 				reason = fmt.Sprintf("session ended (%s) without a status change", ss.Status)
-				w.markFailed(ctx, src, it)
+				w.markFailed(ctx, src, it, c.SessionID, ss)
 			}
 		}
 		if reason == "" && w.Config.StaleAfter.Duration > 0 && w.now().Sub(c.ClaimedAt) > w.Config.StaleAfter.Duration {
@@ -692,8 +692,11 @@ func (w *Worker) limitReached(ctx context.Context, src *Source, it tracker.Item,
 	w.revert(ctx, src, it)
 }
 
-func (w *Worker) markFailed(ctx context.Context, src *Source, it tracker.Item) {
-	name, ok := src.Tracker.Statuses().Names[config.RoleFailed]
+// markFailed moves an item whose session ended without a status change to
+// the failed status and comments why, so that the cause shows on the board.
+func (w *Worker) markFailed(ctx context.Context, src *Source, it tracker.Item, session string, ss dispatch.SessionState) {
+	names := src.Tracker.Statuses().Names
+	name, ok := names[config.RoleFailed]
 	if !ok {
 		return
 	}
@@ -701,7 +704,17 @@ func (w *Worker) markFailed(ctx context.Context, src *Source, it tracker.Item) {
 		w.Log.Error("could not set failed status", "issue", it.Ref, "err", err)
 		return
 	}
-	w.Log.Warn("session ended without a status change, moved issue", "issue", it.Ref, "status", name)
+	w.Log.Warn("session ended without a status change, moved issue", "issue", it.Ref, "status", name,
+		"session", session, "session_status", ss.Status, "err", ss.Error)
+	cause := "The thread reported no error."
+	if msg := strings.TrimSpace(ss.Error); msg != "" {
+		cause = "Last error: " + msg
+	}
+	body := fmt.Sprintf("t3aw moved this to %q: its T3 Code thread %s ended (status %q) without changing the status.\n\n%s\n\nMove it back to %q to continue in the same thread.",
+		name, session, ss.Status, cause, names[config.RoleReady])
+	if err := src.Tracker.Comment(ctx, it, body); err != nil {
+		w.Log.Warn("could not comment why the issue was moved", "issue", it.Ref, "err", err)
+	}
 }
 
 func (w *Worker) data(src *Source, it tracker.Item, body string) prompt.Data {
