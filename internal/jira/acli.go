@@ -282,6 +282,13 @@ func (a *ACLI) EditLabel(ctx context.Context, key, flag, label string) error {
 	return err
 }
 
+// Comment adds a plain-text comment to a work item. Only acli's exit status
+// counts.
+func (a *ACLI) Comment(ctx context.Context, key, body string) error {
+	_, err := a.acli(ctx, "jira", "workitem", "comment", "create", "--key", key, "--body", body)
+	return err
+}
+
 // Transition moves a work item to a status. acli exits with 0 even when the
 // transition fails, so the JSON result decides.
 func (a *ACLI) Transition(ctx context.Context, key, status string) error {

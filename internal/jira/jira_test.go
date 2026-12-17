@@ -338,6 +338,17 @@ func TestAssignees(t *testing.T) {
 	}
 }
 
+func TestComment(t *testing.T) {
+	f := fake()
+	tr := open(t, f, Options{})
+	if err := tr.Comment(context.Background(), tracker.Item{Ref: "TEAM-1"}, "why it is blocked"); err != nil {
+		t.Fatal(err)
+	}
+	if last := f.Calls[len(f.Calls)-1]; last != "jira workitem comment create --key TEAM-1 --body why it is blocked" {
+		t.Errorf("comment call = %q", last)
+	}
+}
+
 func TestSearchArgs(t *testing.T) {
 	f := fake()
 	tr := open(t, f, Options{})

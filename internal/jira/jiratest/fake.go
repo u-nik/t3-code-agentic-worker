@@ -163,6 +163,8 @@ func (f *Fake) Run(_ context.Context, _ string, args ...string) ([]byte, error) 
 		return f.edit(args)
 	case "jira workitem assign":
 		return f.assign(args)
+	case "jira workitem comment":
+		return []byte("✓ Comment added to " + flagValue(args, "--key") + "\n"), nil
 	}
 	return nil, fmt.Errorf("exit status 1: fake acli: unexpected command %q", strings.Join(args, " "))
 }

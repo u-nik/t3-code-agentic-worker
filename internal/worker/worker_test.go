@@ -50,6 +50,8 @@ type fakeBoard struct {
 	blockerErr error
 	// assignOps records added assignees: nodeID@login.
 	assignOps []string
+	// comments records added comments: nodeID: body.
+	comments []string
 	// noAssign makes GitHub skip the assignment silently, as it does for a
 	// user without access to the repository.
 	noAssign bool
@@ -82,6 +84,13 @@ func (b *fakeBoard) AddAssignee(_ context.Context, nodeID, userID string) error 
 	if is := b.issue(nodeID); is != nil && !b.noAssign && !slices.Contains(is.Assignees, viewer.Login) {
 		is.Assignees = append(is.Assignees, viewer.Login)
 	}
+	return nil
+}
+
+func (b *fakeBoard) AddComment(_ context.Context, nodeID, body string) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.comments = append(b.comments, nodeID+": "+body)
 	return nil
 }
 
@@ -426,13 +435,18 @@ func TestTrackedSessionEnded(t *testing.T) {
 	if _, err := w.Tick(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	d.sessions["s-acme/app#1"] = dispatch.SessionState{Status: "completed", Active: false}
+	d.sessions["s-acme/app#1"] = dispatch.SessionState{Status: "error", Error: "Claude API unreachable"}
 	res, _ := w.Tick(context.Background())
 	if !reflect.DeepEqual(res.Released, []string{"acme/app#1"}) {
 		t.Fatalf("released %v", res.Released)
 	}
 	if last := board.sets[len(board.sets)-1]; last != "a=Blocked" {
 		t.Errorf("issue must move to the failed status, sets = %v", board.sets)
+	}
+	// The comment tells people on the board why.
+	if len(board.comments) != 1 || !strings.HasPrefix(board.comments[0], "I_a: ") ||
+		!strings.Contains(board.comments[0], "Last error: Claude API unreachable") || !strings.Contains(board.comments[0], "s-acme/app#1") {
+		t.Errorf("comments = %q", board.comments)
 	}
 }
 
