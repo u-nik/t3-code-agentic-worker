@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.10.0](https://github.com/u-nik/t3-code-agentic-worker/compare/v0.9.0...v0.10.0) (2026-12-17)
+
+
+### Features
+
+* comment why t3aw moved a work item to the failed status ([f0c0627](https://github.com/u-nik/t3-code-agentic-worker/commit/f0c0627c6368824c8822718dad26ac339b0813b4))
+
 ## [0.9.0](https://github.com/u-nik/t3-code-agentic-worker/compare/v0.8.0...v0.9.0) (2026-12-15)
 
 
