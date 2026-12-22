@@ -26,13 +26,22 @@ type Client struct {
 	noDependencies atomic.Bool
 }
 
+// transport pings idle HTTP/2 connections. Without that, a connection that
+// died silently (sleep, changed network) fails every request with a timeout
+// until the TCP keepalive gives up minutes later.
+var transport = func() *http.Transport {
+	t := http.DefaultTransport.(*http.Transport).Clone()
+	t.HTTP2 = &http.HTTP2Config{SendPingTimeout: 15 * time.Second}
+	return t
+}()
+
 // NewClient creates a client for the given GraphQL endpoint.
 func NewClient(endpoint, token, userAgent string) *Client {
 	return &Client{
 		endpoint:  endpoint,
 		token:     token,
 		userAgent: userAgent,
-		http:      &http.Client{Timeout: 30 * time.Second},
+		http:      &http.Client{Timeout: 30 * time.Second, Transport: transport},
 	}
 }
 
