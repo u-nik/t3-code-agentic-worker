@@ -9,7 +9,7 @@ github:
   status_field: Status
   # host: github.com           # GitHub Enterprise: e.g. github.example.com or acme.ghe.com
   # token_env: GITHUB_TOKEN    # default: $GITHUB_TOKEN, $GH_TOKEN, then `gh auth token`
-  # The shared settings below (statuses, filters, assignee, dispatcher,
+  # The shared settings below (statuses, filters, assignee, settle, dispatcher,
   # prompt, resume_prompt) can be set here for GitHub only. Also:
   # enabled: false             # keep GitHub configured but switched off
   # concurrency: 1             # at most this many of the shared sessions

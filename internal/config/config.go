@@ -41,6 +41,13 @@ const (
 	// RoleFailed is optional. When set, the worker moves an issue there if a
 	// tracked session ends without the agent changing the status.
 	RoleFailed = "failed"
+
+	// SettleClosed settles the T3 threads of a work item once it is closed
+	// or no longer on the board.
+	SettleClosed = "closed"
+	// SettleSession settles the T3 thread after every session, unless the
+	// item waits for an answer or failed.
+	SettleSession = "session"
 )
 
 // RequiredRoles must be present in the statuses map.
@@ -110,6 +117,9 @@ type Config struct {
 	// Assignee is shared by all trackers too; a tracker or workflow section
 	// can override each of its values.
 	Assignee Assignee `yaml:"assignee"`
+	// Settle is when t3aw settles the T3 threads of a work item: SettleClosed
+	// (default) or SettleSession. Shared by all trackers too.
+	Settle string `yaml:"settle"`
 	// Concurrency caps the sessions of all workflows together. Default: 1
 	// without concurrency groups, no overall cap with them.
 	Concurrency int `yaml:"concurrency"`
@@ -148,9 +158,11 @@ type Overrides struct {
 	// Filters replaces the shared filters for this tracker.
 	Filters *Filters `yaml:"filters"`
 	// Assignee overrides the values of the shared assignee settings it sets.
-	Assignee     Assignee `yaml:"assignee"`
-	Prompt       string   `yaml:"prompt"`
-	ResumePrompt string   `yaml:"resume_prompt"`
+	Assignee Assignee `yaml:"assignee"`
+	// Settle overrides the shared settle setting.
+	Settle       string `yaml:"settle"`
+	Prompt       string `yaml:"prompt"`
+	ResumePrompt string `yaml:"resume_prompt"`
 	// Dispatcher is merged on top of the shared dispatcher settings.
 	Dispatcher Overlay `yaml:"dispatcher"`
 	// Workflows are further workflows of a tracker, by name, e.g. a review
@@ -270,8 +282,10 @@ type TrackerSettings struct {
 	Filters     Filters
 	// Assign and SkipOthers are the effective assignee settings (see
 	// Assignee).
-	Assign       bool
-	SkipOthers   bool
+	Assign     bool
+	SkipOthers bool
+	// Settle is SettleClosed or SettleSession.
+	Settle       string
 	Prompt       string
 	ResumePrompt string
 	// Dispatcher has the tracker's title default applied.
@@ -605,6 +619,7 @@ func (c *Config) Validate() error {
 	if c.WorkerID != "" && !workerID.MatchString(c.WorkerID) {
 		add("worker_id: %q must be 1-40 characters a-z, 0-9, \".\", \"_\" or \"-\", starting with a letter or digit", c.WorkerID)
 	}
+	validateSettle("settle", c.Settle, add)
 
 	c.trackers = nil
 	for _, name := range TrackerNames {
@@ -693,6 +708,7 @@ func (c *Config) resolve(name string, o *Overrides) (TrackerSettings, error) {
 		Filters:      c.Filters,
 		Assign:       true,
 		SkipOthers:   true,
+		Settle:       firstNonBlank(c.Settle, SettleClosed),
 		Prompt:       firstNonBlank(c.Prompt, DefaultPrompts[name]),
 		ResumePrompt: firstNonBlank(c.ResumePrompt, DefaultResumePrompts[name]),
 		Dispatcher:   c.Dispatcher,
@@ -724,6 +740,7 @@ func (o *Overrides) over(base TrackerSettings) (TrackerSettings, error) {
 		ts.Filters = *o.Filters
 	}
 	o.Assignee.over(&ts)
+	ts.Settle = firstNonBlank(o.Settle, base.Settle)
 	ts.Prompt = firstNonBlank(o.Prompt, base.Prompt)
 	ts.ResumePrompt = firstNonBlank(o.ResumePrompt, base.ResumePrompt)
 	ts.Dispatcher = base.Dispatcher.clone()
@@ -769,6 +786,7 @@ func (c *Config) validateTracker(key string, o *Overrides, ts TrackerSettings, a
 	if o.Concurrency < 0 {
 		add("%s.concurrency: must not be negative", key)
 	}
+	validateSettle(key+".settle", o.Settle, add)
 	filterKey := "filters"
 	if o.Filters != nil {
 		filterKey = key + ".filters"
@@ -787,6 +805,12 @@ func (c *Config) validateTracker(key string, o *Overrides, ts TrackerSettings, a
 		dispKey = key + ".dispatcher"
 	}
 	ts.Dispatcher.validate(dispKey, add)
+}
+
+func validateSettle(key, v string, add func(string, ...any)) {
+	if v != "" && v != SettleClosed && v != SettleSession {
+		add("%s: must be %q or %q", key, SettleClosed, SettleSession)
+	}
 }
 
 func (d *Dispatcher) validate(key string, add func(string, ...any)) {

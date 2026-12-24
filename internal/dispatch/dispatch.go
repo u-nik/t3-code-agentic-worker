@@ -52,10 +52,23 @@ type SessionState struct {
 	Error string
 }
 
-// SessionTracker reports the state of sessions it started.
+// SessionTracker reports the state of sessions it started and settles them.
 type SessionTracker interface {
 	SessionState(ctx context.Context, id string) (SessionState, error)
+	// Settle marks the thread of a session as done, so that it leaves T3
+	// Code's active list. A message to the thread brings it back. Settling a
+	// settled or deleted thread does nothing. It fails with ErrSessionActive
+	// while the thread still works and with ErrSettleUnsupported if the t3
+	// CLI is too old.
+	Settle(ctx context.Context, id string) error
 }
+
+var (
+	// ErrSessionActive means that a thread still works or waits for an answer.
+	ErrSessionActive = errors.New("the thread is still active")
+	// ErrSettleUnsupported means that the t3 CLI cannot settle threads.
+	ErrSettleUnsupported = errors.New("the t3 CLI has no `thread settle` command")
+)
 
 // ConfigError is a dispatch failure caused by the configuration (or the T3
 // Code setup). It fails the same way for every issue, so retrying is pointless.

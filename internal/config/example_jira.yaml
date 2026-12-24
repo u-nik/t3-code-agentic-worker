@@ -9,7 +9,7 @@ jira:
   # order_by: Rank ASC         # priority order; Rank is the board order
   # site: acme.atlassian.net   # default: the site acli is logged in to
   # command: acli
-  # The shared settings below (statuses, filters, assignee, dispatcher,
+  # The shared settings below (statuses, filters, assignee, settle, dispatcher,
   # prompt, resume_prompt) can be set here for Jira only. Also:
   # enabled: false             # keep Jira configured but switched off
   # concurrency: 1             # at most this many of the shared sessions
