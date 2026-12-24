@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.11.0](https://github.com/u-nik/t3-code-agentic-worker/compare/v0.10.0...v0.11.0) (2026-12-24)
+
+
+### Features
+
+* settle T3 threads that are done ([#30](https://github.com/u-nik/t3-code-agentic-worker/issues/30)) ([fcb69aa](https://github.com/u-nik/t3-code-agentic-worker/commit/fcb69aad868b544b4398bc3af10731d10667ef6f))
+
+
+### Bug Fixes
+
+* drop a dead GitHub connection after seconds, not minutes ([#28](https://github.com/u-nik/t3-code-agentic-worker/issues/28)) ([49aca03](https://github.com/u-nik/t3-code-agentic-worker/commit/49aca0310c99f3b84cdb88492cbfc9c22e54eae4))
+
 ## [0.10.0](https://github.com/u-nik/t3-code-agentic-worker/compare/v0.9.0...v0.10.0) (2026-12-17)
 
 
