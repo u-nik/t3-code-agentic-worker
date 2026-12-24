@@ -254,6 +254,8 @@ type thread struct {
 	Error string `json:"-"`
 }
 
+func (t thread) active() bool { return activeStatuses[t.Status] || t.PendingRequestCount > 0 }
+
 // limitError matches the error of a run that a usage or rate limit of its
 // provider stopped, such as "Claude API rate limit reached. Try again later."
 //
@@ -293,10 +295,39 @@ func (c *CLI) SessionState(ctx context.Context, id string) (SessionState, error)
 	}
 	return SessionState{
 		Status:  th.Status,
-		Active:  activeStatuses[th.Status] || th.PendingRequestCount > 0,
+		Active:  th.active(),
 		Limited: limitError.MatchString(th.Error),
 		Error:   th.Error,
 	}, nil
+}
+
+// Settle implements SessionTracker.
+func (c *CLI) Settle(ctx context.Context, id string) error {
+	th, err := c.show(ctx, id)
+	if errors.Is(err, errThreadGone) || err == nil && th.Archived {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if th.active() {
+		return ErrSessionActive
+	}
+	args := []string{"thread", "settle", "--json"}
+	if c.BaseDir != "" {
+		args = append(args, "--base-dir", c.BaseDir)
+	}
+	if _, err := c.t3(ctx, "", append(args, id)...); err != nil {
+		msg := strings.ToLower(err.Error())
+		switch {
+		case strings.Contains(msg, "unknown subcommand"):
+			return ErrSettleUnsupported
+		case isThreadGone(err, id) || strings.Contains(msg, "the thread was not found"):
+			return nil
+		}
+		return fmt.Errorf("%s thread settle: %w", c.Command, err)
+	}
+	return nil
 }
 
 // t3 runs the t3 CLI with the configured timeout.

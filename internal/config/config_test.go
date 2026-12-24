@@ -102,6 +102,41 @@ jira:
 	}
 }
 
+func TestSettle(t *testing.T) {
+	dir := t.TempDir()
+	path := write(t, dir, FileName, minimal+`
+jira:
+  project: TEAM
+  settle: session
+  workflows:
+    classify: &wf
+      prompt: x
+      statuses: {ready: In Review, in_progress: Reviewing, question: Needs Info}
+    review:
+      <<: *wf
+      settle: closed
+`)
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]string{
+		"github": SettleClosed, "jira": SettleSession, "jira/classify": SettleSession, "jira/review": SettleClosed,
+	} {
+		if ts, _ := cfg.Tracker(name); ts.Settle != want {
+			t.Errorf("%s: settle = %q, want %q", name, ts.Settle, want)
+		}
+	}
+
+	path = write(t, dir, FileName, minimal+"settle: always\njira: {project: TEAM, settle: never}\n")
+	_, err = Load(path)
+	for _, want := range []string{`  - settle: must be "closed" or "session"`, `  - jira.settle: must be "closed" or "session"`} {
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("error misses %q: %v", want, err)
+		}
+	}
+}
+
 func TestLocalOverride(t *testing.T) {
 	dir := t.TempDir()
 	path := write(t, dir, FileName, minimal+"concurrency: 2\nstatuses_extra: x\n")

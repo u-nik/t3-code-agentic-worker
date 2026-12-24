@@ -85,6 +85,13 @@ type Worker struct {
 	// paused holds, by source name, until when a source starts no sessions
 	// because one of its threads hit a usage limit.
 	paused map[string]time.Time
+	// settleFailed holds the sessions whose failure to settle was logged.
+	settleFailed map[string]bool
+	// noSettle is set when the t3 CLI turned out to have no settle command.
+	//
+	// ponytail: until the next start of t3aw, also if T3 Code is updated
+	// meanwhile, instead of trying it on every poll.
+	noSettle bool
 }
 
 // retry tracks failed start attempts of one item.
@@ -307,7 +314,7 @@ func (w *Worker) Tick(ctx context.Context) (TickResult, error) {
 			byID[it.ID] = it
 		}
 		res.Released = append(res.Released, w.reconcile(ctx, src, byID)...)
-		w.forgetFinished(src, byID)
+		w.settlePrevious(ctx, src, byID)
 		if src.draining {
 			continue
 		}
@@ -663,19 +670,85 @@ func (w *Worker) sessionTracker(src *Source, c *state.Claim) dispatch.SessionTra
 
 func observerKey(source, dispatcher string) string { return source + " " + dispatcher }
 
-// forgetFinished drops the previous sessions of a source's items that cannot
-// come back to ready: closed, archived or no longer on the board.
-func (w *Worker) forgetFinished(src *Source, byID map[string]tracker.Item) {
-	err := w.State.Prune(func(c *state.Claim) bool {
-		if c.TrackerName() != src.Name() {
+// settlePrevious settles the threads of a source's previous sessions that
+// are done, so that they leave T3 Code's active list and its storage cleanup
+// can remove their worktrees. Those of items that cannot come back to ready
+// (closed, archived or no longer on the board) are settled and forgotten.
+// With config.SettleSession, those of other items are settled too once the
+// item waits for nobody in this workflow; they continue when it comes back.
+// A thread that still works or cannot be settled is tried again on the next
+// poll.
+func (w *Worker) settlePrevious(ctx context.Context, src *Source, byID map[string]tracker.Item) {
+	if w.DryRun {
+		return
+	}
+	running := map[string]bool{}
+	for _, c := range w.Claims(src) {
+		running[c.ItemID] = true
+	}
+	for _, c := range w.State.PreviousOf(src.Name()) {
+		it, ok := byID[c.ItemID]
+		finished := !ok || !it.Open()
+		due := finished || src.Settings.Settle == config.SettleSession && !c.Settled && !threadNeeded(src, it)
+		if !due || running[c.ItemID] {
+			continue
+		}
+		if err := w.settle(ctx, src, c); err != nil && (!finished || !errors.Is(err, dispatch.ErrSettleUnsupported)) {
+			continue
+		}
+		var err error
+		if finished {
+			err = w.State.Forget(src.Name(), c.ItemID)
+		} else {
+			err = w.State.MarkSettled(src.Name(), c.ItemID)
+		}
+		if err != nil {
+			w.Log.Error("could not update state file", "err", err)
+		}
+	}
+}
+
+// threadNeeded reports whether an item is in a status of the source in which its
+// thread is still needed: it is about to continue or works, or a person has
+// to look at it.
+func threadNeeded(src *Source, it tracker.Item) bool {
+	names := src.Tracker.Statuses().Names
+	for _, role := range []string{config.RoleReady, config.RoleInProgress, config.RoleQuestion, config.RoleFailed} {
+		if name, ok := names[role]; ok && it.Status == name {
 			return true
 		}
-		it, ok := byID[c.ItemID]
-		return ok && it.Open()
-	})
-	if err != nil {
-		w.Log.Error("could not update state file", "err", err)
 	}
+	return false
+}
+
+// settle settles the thread of a previous session, if it has one. It logs a
+// failure once per thread.
+func (w *Worker) settle(ctx context.Context, src *Source, c *state.Claim) error {
+	sessions := w.sessionTracker(src, c)
+	if sessions == nil || !c.Trackable || c.SessionID == "" {
+		return nil
+	}
+	if w.noSettle {
+		return dispatch.ErrSettleUnsupported
+	}
+	err := sessions.Settle(ctx, c.SessionID)
+	switch {
+	case err == nil:
+		delete(w.settleFailed, c.SessionID)
+		w.Log.Info("thread settled", "issue", c.IssueRef, "tracker", src.Name(), "session", c.SessionID)
+	case errors.Is(err, dispatch.ErrSettleUnsupported):
+		w.noSettle = true
+		w.Log.Warn("cannot settle finished threads, they stay open in T3 Code; update T3 Code, then restart t3aw", "err", err)
+	case errors.Is(err, dispatch.ErrSessionActive):
+		w.Log.Debug("thread still active; settling it later", "issue", c.IssueRef, "session", c.SessionID)
+	case !w.settleFailed[c.SessionID]:
+		if w.settleFailed == nil {
+			w.settleFailed = map[string]bool{}
+		}
+		w.settleFailed[c.SessionID] = true
+		w.Log.Warn("could not settle the thread; trying again on every poll", "issue", c.IssueRef, "session", c.SessionID, "err", err)
+	}
+	return err
 }
 
 // limitReached handles an item whose thread stopped at a usage limit: the

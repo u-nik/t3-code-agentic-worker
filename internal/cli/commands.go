@@ -166,6 +166,11 @@ func validateSource(out io.Writer, e *env, src *worker.Source) error {
 	if len(uses) > 0 {
 		fmt.Fprintf(out, "assignee:    %s (%s)\n", src.Tracker.Me(), strings.Join(uses, "; "))
 	}
+	if src.Settings.Settle == config.SettleSession {
+		fmt.Fprintln(out, "threads:     settled after every session, unless the work item waits for an answer or failed")
+	} else {
+		fmt.Fprintln(out, "threads:     settled when the work item is closed or leaves the board")
+	}
 	fmt.Fprintln(out, "prompt:      ok")
 	d, err := newDispatcher(e.cfg, src.Settings.Dispatcher)
 	if err != nil {

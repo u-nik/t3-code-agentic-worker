@@ -226,6 +226,9 @@ type fakeDispatcher struct {
 	trackOK  bool
 	sessions map[string]dispatch.SessionState
 	prefix   string // of the session ids
+	settled  []string
+	// settleErr is returned by Settle.
+	settleErr error
 }
 
 func (d *fakeDispatcher) Name() string { return "fake" }
@@ -253,6 +256,17 @@ func (d trackingDispatcher) SessionState(_ context.Context, id string) (dispatch
 		return s, nil
 	}
 	return dispatch.SessionState{Status: "running", Active: true}, nil
+}
+
+func (d trackingDispatcher) Settle(ctx context.Context, id string) error {
+	if s, _ := d.SessionState(ctx, id); s.Active {
+		return dispatch.ErrSessionActive
+	}
+	if d.settleErr != nil {
+		return d.settleErr
+	}
+	d.settled = append(d.settled, id)
+	return nil
 }
 
 func issue(id string, num int, status string, labels ...string) github.Item {
@@ -785,6 +799,129 @@ func TestClosedIssueForgetsPreviousSession(t *testing.T) {
 	}
 	if _, ok := w.State.Previous("github", "b"); !ok {
 		t.Error("an issue in review must keep its session for review feedback")
+	}
+}
+
+func TestClosedIssueSettlesItsThread(t *testing.T) {
+	board := &fakeBoard{items: []github.Item{issue("a", 1, "Ready"), issue("b", 2, "Ready"), issue("c", 3, "Ready")}}
+	d := trackingDispatcher{&fakeDispatcher{trackOK: true, sessions: map[string]dispatch.SessionState{}}}
+	w := newWorker(t, "concurrency: 3\n", board, nil, d)
+	ctx := context.Background()
+	if res, _ := w.Tick(ctx); len(res.Started) != 3 {
+		t.Fatalf("started %v", res.Started)
+	}
+	remembered := func(id string) bool { _, ok := w.State.Previous("github", id); return ok }
+
+	// a was merged while its thread still works, b waits for its review, c
+	// left the board.
+	done := dispatch.SessionState{Status: "completed"}
+	d.sessions["s-acme/app#2"], d.sessions["s-acme/app#3"] = done, done
+	board.update(func(items []github.Item) []github.Item {
+		items[0].Issue.State = "CLOSED"
+		items[1].Status = "In Review"
+		return items[:2]
+	})
+	if res, _ := w.Tick(ctx); len(res.Released) != 3 {
+		t.Fatalf("released %v", res.Released)
+	}
+	if !slices.Equal(d.settled, []string{"s-acme/app#3"}) || !remembered("a") || !remembered("b") || remembered("c") {
+		t.Fatalf("settled %v, want only c, forgotten; a remembered %v, b %v, c %v", d.settled, remembered("a"), remembered("b"), remembered("c"))
+	}
+
+	// The thread of a is idle, but T3 Code cannot be reached; the next poll
+	// settles it. A dry run changes nothing.
+	d.sessions["s-acme/app#1"] = done
+	d.settleErr = errors.New("could not reach the T3 Code server")
+	_, _ = w.Tick(ctx)
+	if !remembered("a") {
+		t.Error("a thread that could not be settled must be tried again")
+	}
+	d.settleErr, w.DryRun = nil, true
+	_, _ = w.Tick(ctx)
+	if len(d.settled) != 1 || !remembered("a") {
+		t.Errorf("dry run settled %v", d.settled)
+	}
+	w.DryRun = false
+	_, _ = w.Tick(ctx)
+	_, _ = w.Tick(ctx)
+	if !slices.Equal(d.settled, []string{"s-acme/app#3", "s-acme/app#1"}) || remembered("a") {
+		t.Errorf("settled %v, a remembered %v", d.settled, remembered("a"))
+	}
+}
+
+func TestOldT3ForgetsClosedIssuesWithoutSettling(t *testing.T) {
+	board := &fakeBoard{items: []github.Item{issue("a", 1, "Ready"), issue("b", 2, "Ready")}}
+	d := trackingDispatcher{&fakeDispatcher{trackOK: true, settleErr: dispatch.ErrSettleUnsupported,
+		sessions: map[string]dispatch.SessionState{}}}
+	w := newWorker(t, "concurrency: 2\nsettle: session\n", board, nil, d)
+	_, _ = w.Tick(context.Background())
+	d.sessions["s-acme/app#1"] = dispatch.SessionState{Status: "completed"}
+	d.sessions["s-acme/app#2"] = dispatch.SessionState{Status: "completed"}
+	board.update(func(items []github.Item) []github.Item {
+		items[0].Issue.State = "CLOSED"
+		items[1].Status = "In Review"
+		return items
+	})
+	_, _ = w.Tick(context.Background())
+	if _, ok := w.State.Previous("github", "a"); ok {
+		t.Error("a closed issue must be forgotten if t3 cannot settle threads")
+	}
+	if prev, ok := w.State.Previous("github", "b"); !ok || prev.Settled {
+		t.Errorf("b must be remembered as not settled: %+v", prev)
+	}
+}
+
+func TestSettleAfterEverySession(t *testing.T) {
+	for _, tc := range []struct {
+		status string
+		want   bool
+	}{{"In Review", true}, {"Needs Info", false}, {"Blocked", false}} {
+		board := &fakeBoard{items: []github.Item{issue("a", 1, "Ready")}}
+		d := trackingDispatcher{&fakeDispatcher{trackOK: true, sessions: map[string]dispatch.SessionState{}}}
+		w := newWorker(t, "settle: session\n", board, nil, d)
+		tick := func() TickResult {
+			t.Helper()
+			res, err := w.Tick(context.Background())
+			if err != nil {
+				t.Fatal(err)
+			}
+			return res
+		}
+		tick()
+		board.setStatus("a", tc.status)
+		tick()
+		if len(d.settled) != 0 {
+			t.Fatalf("%s: settled an active thread", tc.status)
+		}
+		d.sessions["s-acme/app#1"] = dispatch.SessionState{Status: "completed"}
+		tick()
+		tick() // not again
+		want := 0
+		if tc.want {
+			want = 1
+		}
+		if len(d.settled) != want {
+			t.Fatalf("%s: settled %v, want %d", tc.status, d.settled, want)
+		}
+
+		// Back in ready, the issue continues in the same thread, which is
+		// settled again after that session.
+		board.setStatus("a", "Ready")
+		delete(d.sessions, "s-acme/app#1")
+		tick()
+		if got := d.reqs[len(d.reqs)-1].Previous; got != "s-acme/app#1" {
+			t.Errorf("%s: previous = %q", tc.status, got)
+		}
+		board.setStatus("a", "In Review")
+		tick()
+		if len(d.settled) != want {
+			t.Fatalf("%s: settled the continued thread while it works", tc.status)
+		}
+		d.sessions["s-acme/app#1"] = dispatch.SessionState{Status: "completed"}
+		tick()
+		if len(d.settled) != want+1 {
+			t.Errorf("%s: settled %v after the second session", tc.status, d.settled)
+		}
 	}
 }
 

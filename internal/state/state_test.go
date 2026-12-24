@@ -102,14 +102,15 @@ func TestReleaseRemembersSession(t *testing.T) {
 	if _, ok := re.Previous("github", "c"); ok {
 		t.Error("a deleted claim must not be remembered")
 	}
-	if err := re.Prune(func(c *Claim) bool { return c.ItemID == "a" }); err != nil {
+	if err := re.Forget("github", "b"); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := re.Previous("github", "b"); ok {
-		t.Error("prune must forget b")
+	if err := re.MarkSettled("github", "a"); err != nil {
+		t.Fatal(err)
 	}
-	if _, ok := re.Previous("github", "a"); !ok {
-		t.Error("prune must keep a")
+	re, _ = Open(path, "p")
+	if prev := re.PreviousOf("github"); len(prev) != 1 || prev[0].ItemID != "a" || !prev[0].Settled {
+		t.Errorf("previous = %+v, want only a, settled", prev)
 	}
 }
 
@@ -138,6 +139,12 @@ func TestPreviousPerWorkflow(t *testing.T) {
 	}
 	if prev, _ := s.Previous("jira/review", "a"); prev.SessionID != "th-r" {
 		t.Errorf("review session = %+v", prev)
+	}
+	if err := s.Forget("jira/review", "a"); err != nil {
+		t.Fatal(err)
+	}
+	if len(s.PreviousOf("jira/review")) != 0 || len(s.PreviousOf("jira")) != 1 {
+		t.Error("forgetting the review session must keep the build session")
 	}
 }
 

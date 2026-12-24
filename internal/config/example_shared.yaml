@@ -23,6 +23,13 @@ assignee:
   assign: true              # assign t3aw's user when a session starts (Jira: replaces the assignee)
   skip_others: true         # leave work items alone that are assigned to other users only
 
+# When the T3 threads of a work item are settled. T3 Code can then remove their
+# worktrees (Settings > Worktrees > Cleanup). A settled thread still continues
+# when its work item comes back to ready.
+#   closed:  once the work item is closed or no longer on the board
+#   session: after every session, unless the work item waits for an answer or failed
+settle: closed
+
 # Maximum number of sessions running at the same time. With several trackers
 # the slots are shared: trackers with ready work items take turns.
 concurrency: 2

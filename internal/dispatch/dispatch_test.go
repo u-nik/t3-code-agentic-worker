@@ -194,7 +194,7 @@ func (s *scriptedT3) run(_ context.Context, stdin, name string, args ...string) 
 	s.calls = append(s.calls, call{stdin, name, args})
 	key := args[1]
 	switch key {
-	case "show":
+	case "show", "settle":
 		key += " " + args[len(args)-1]
 	case "send":
 		key += " " + args[len(args)-2] // the id comes before "-"
@@ -232,6 +232,46 @@ func newScriptedCLI(s *scriptedT3) *CLI {
 }
 
 const branchExists = `exit status 1: Branch "feature/1-thing" already exists in project "repo". No thread was created. Pass a branch name that does not exist yet, or omit branch to get a generated name.`
+
+func TestCLISettle(t *testing.T) {
+	const idle, gone = `{"thread":{"status":"completed"}}`, "exit status 1: Thread th-1 is no longer available."
+	for name, tc := range map[string]struct {
+		show      string
+		showErr   error
+		settleErr error
+		want      error
+		calls     []string
+	}{
+		"idle":            {show: idle, calls: []string{"show", "settle"}},
+		"running":         {show: `{"thread":{"status":"running"}}`, want: ErrSessionActive, calls: []string{"show"}},
+		"open question":   {show: `{"thread":{"status":"completed","pendingRequestCount":1}}`, want: ErrSessionActive, calls: []string{"show"}},
+		"archived":        {show: `{"thread":{"status":"completed","archived":true}}`, calls: []string{"show"}},
+		"deleted":         {showErr: errors.New(gone), calls: []string{"show"}},
+		"deleted between": {show: idle, settleErr: errors.New("exit status 1: The thread was not found. Thread ids belong to one environment"), calls: []string{"show", "settle"}},
+		"old t3":          {show: idle, settleErr: errors.New("exit status 1: ERROR\n  Unknown subcommand \"settle\" for \"t3 thread\""), want: ErrSettleUnsupported, calls: []string{"show", "settle"}},
+	} {
+		s := &scriptedT3{}
+		s.on("show th-1", tc.show, tc.showErr)
+		s.on("settle th-1", `{"threadId":"th-1","settled":true}`, tc.settleErr)
+		c := newScriptedCLI(s)
+		c.BaseDir = "/data"
+		if err := c.Settle(context.Background(), "th-1"); !errors.Is(err, tc.want) {
+			t.Errorf("%s: err = %v, want %v", name, err, tc.want)
+		}
+		if got := s.subcommands(); !reflect.DeepEqual(got, tc.calls) {
+			t.Errorf("%s: calls = %v, want %v", name, got, tc.calls)
+		}
+		if last := s.calls[len(s.calls)-1].args; last[1] == "settle" && !reflect.DeepEqual(last, []string{"thread", "settle", "--json", "--base-dir", "/data", "th-1"}) {
+			t.Errorf("%s: args = %v", name, last)
+		}
+	}
+	s := &scriptedT3{}
+	s.on("show th-1", idle, nil)
+	s.on("settle th-1", "", errors.New("exit status 1: could not reach the T3 Code server"))
+	if err := newScriptedCLI(s).Settle(context.Background(), "th-1"); err == nil {
+		t.Error("another failure must be returned")
+	}
+}
 
 func TestCLIResumesPreviousThread(t *testing.T) {
 	s := &scriptedT3{}

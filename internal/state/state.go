@@ -37,6 +37,9 @@ type Claim struct {
 	SessionID  string    `json:"session_id,omitempty"`
 	Trackable  bool      `json:"trackable,omitempty"`
 	ClaimedAt  time.Time `json:"claimed_at"`
+	// Settled is true when the thread of a released claim was settled in
+	// T3 Code.
+	Settled bool `json:"settled,omitempty"`
 }
 
 // TrackerName returns the tracker of the claim.
@@ -255,21 +258,40 @@ func (s *Store) Previous(tracker, itemID string) (*Claim, bool) {
 	return &cp, true
 }
 
-// Prune forgets the previous sessions for which keep returns false.
-func (s *Store) Prune(keep func(c *Claim) bool) error {
+// PreviousOf returns the last released claims of all items of a workflow
+// (Claim.Tracker), ordered by claim time.
+func (s *Store) PreviousOf(tracker string) []*Claim {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	changed := false
-	for id, c := range s.previous {
-		cp := *c
-		if !keep(&cp) {
-			delete(s.previous, id)
-			changed = true
+	var out []*Claim
+	for _, c := range s.previous {
+		if c.TrackerName() == tracker {
+			cp := *c
+			out = append(out, &cp)
 		}
 	}
-	if !changed {
+	sort.Slice(out, func(i, j int) bool { return out[i].ClaimedAt.Before(out[j].ClaimedAt) })
+	return out
+}
+
+// Forget drops the previous session of an item in a workflow.
+func (s *Store) Forget(tracker, itemID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.previous, previousKey(tracker, itemID))
+	return s.saveLocked()
+}
+
+// MarkSettled records that the thread of an item's previous session in a
+// workflow was settled.
+func (s *Store) MarkSettled(tracker, itemID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	c, ok := s.previous[previousKey(tracker, itemID)]
+	if !ok {
 		return nil
 	}
+	c.Settled = true
 	return s.saveLocked()
 }
 
