@@ -60,6 +60,22 @@ brew upgrade t3aw          # later, for new versions
 
 The macOS binaries are signed with a Developer ID and notarized by Apple, so Gatekeeper runs them without a warning, from Homebrew or from a downloaded archive. A notarization ticket cannot be stapled to a bare binary, so macOS fetches it online the first time `t3aw` runs.
 
+On Debian and Ubuntu (amd64 and arm64), from the apt repository:
+
+```sh
+sudo curl -fsSLo /etc/apt/keyrings/t3aw.gpg https://u-nik.github.io/t3-code-agentic-worker/t3aw.gpg
+sudo curl -fsSLo /etc/apt/sources.list.d/t3aw.sources https://u-nik.github.io/t3-code-agentic-worker/t3aw.sources
+sudo apt update && sudo apt install t3aw
+```
+
+`apt upgrade` then installs new versions, and restarts `t3aw` if it runs [as a service](#run-as-a-service-linux). To have `unattended-upgrades` install them automatically, allow the repository:
+
+```sh
+echo 'Unattended-Upgrade::Origins-Pattern { "origin=t3aw"; };' | sudo tee /etc/apt/apt.conf.d/52t3aw
+```
+
+The repository holds the latest version only. The `.deb` files of older versions are on the [releases](https://github.com/u-nik/t3-code-agentic-worker/releases).
+
 You can also download an archive for your platform (macOS, Linux, Windows) from the [releases](https://github.com/u-nik/t3-code-agentic-worker/releases) and put `t3aw` on your `PATH`, or install it with Go:
 
 ```sh
@@ -77,6 +93,20 @@ $EDITOR agentic-worker.yaml
 t3aw validate      # checks the project, the status names, the prompt and the dispatcher
 t3aw run           # starts the watcher (Ctrl+C to stop)
 ```
+
+### Run as a service (Linux)
+
+The Debian package contains a systemd user service, so `t3aw` can run on a server or VM without a desktop. Set it up as the user that runs T3 Code, not as root:
+
+```sh
+sudo loginctl enable-linger "$(id -un)"     # keep the user's services running after logout
+t3 up                                       # installs T3 Code's own background service
+cd ~/my-repo && t3 project add . && t3aw validate
+systemctl --user enable --now "$(systemd-escape --path --template=t3aw@.service ~/my-repo)"
+journalctl --user -u 't3aw@*' -f            # shows the log
+```
+
+Each folder with an `agentic-worker.yaml` gets its own instance. The service finds `gh`, `acli` and `t3` in `~/.local/bin`, `/usr/local/bin` and `/usr/bin`. It does not read your shell profile: log in with `gh auth login` instead of exporting `GITHUB_TOKEN` there.
 
 ### GitHub token
 
@@ -414,7 +444,7 @@ goreleaser build --snapshot --clean
 
 The logo, the banner and the diagrams in [`docs/assets`](docs/assets) are drawn by [`docs/assets/generate.py`](docs/assets/generate.py) (Python standard library only). Change the drawing there and run `python3 docs/assets/generate.py`.
 
-Releases follow [semantic versioning](https://semver.org) and are automated with [release-please](https://github.com/googleapis/release-please): use [Conventional Commits](https://www.conventionalcommits.org) (`feat:`, `fix:`, `feat!:` …). release-please keeps a release pull request with the changelog open. Merging it tags `vX.Y.Z`, and [GoReleaser](https://goreleaser.com) attaches the binaries for all platforms to the release and updates the Homebrew cask in [u-nik/homebrew-tap](https://github.com/u-nik/homebrew-tap) (via the deploy key in the `HOMEBREW_TAP_SSH_KEY` secret).
+Releases follow [semantic versioning](https://semver.org) and are automated with [release-please](https://github.com/googleapis/release-please): use [Conventional Commits](https://www.conventionalcommits.org) (`feat:`, `fix:`, `feat!:` …). release-please keeps a release pull request with the changelog open. Merging it tags `vX.Y.Z`, and [GoReleaser](https://goreleaser.com) attaches the binaries for all platforms to the release and updates the Homebrew cask in [u-nik/homebrew-tap](https://github.com/u-nik/homebrew-tap) (via the deploy key in the `HOMEBREW_TAP_SSH_KEY` secret). The `apt` job then turns the `.deb` files of the release into an apt repository with [`scripts/apt-repo.sh`](scripts/apt-repo.sh) and deploys it to GitHub Pages. It signs the repository with the GPG key in the `APT_SIGNING_KEY` secret (armored, without a passphrase). With a new key, everyone has to download `t3aw.gpg` again.
 
 The release job runs on macOS. [`scripts/macos-sign.sh`](scripts/macos-sign.sh) runs as a GoReleaser post-build hook for the darwin binaries. It signs them with `codesign` (hardened runtime, secure timestamp) and notarizes them with `notarytool`, before they are archived. It does nothing unless `MACOS_SIGN_IDENTITY` is set, so snapshot builds stay unsigned. Repository secrets:
 

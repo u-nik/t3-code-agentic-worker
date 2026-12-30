@@ -35,6 +35,25 @@ archives:
       - LICENSE
       - README.md
 
+# Debian package. The release workflow puts it into an apt repository on
+# GitHub Pages (see scripts/apt-repo.sh).
+nfpms:
+  - id: t3aw
+    package_name: t3aw
+    formats: [deb]
+    homepage: https://github.com/u-nik/t3-code-agentic-worker
+    maintainer: u-nik <u-nik@users.noreply.github.com>
+    description: Start T3 Code sessions for GitHub Project issues in a given status
+    license: MIT
+    section: utils
+    bindir: /usr/bin
+    contents:
+      - src: packaging/t3aw@.service
+        dst: /usr/lib/systemd/user/t3aw@.service
+    scripts:
+      postinstall: packaging/services.sh
+      preremove: packaging/services.sh
+
 checksum:
   name_template: checksums.txt
 

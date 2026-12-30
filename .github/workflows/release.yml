@@ -85,3 +85,37 @@ jobs:
         run: |
           security delete-keychain "$RUNNER_TEMP/signing.keychain-db" 2>/dev/null || true
           rm -f "$RUNNER_TEMP/notary.p8"
+
+  # Publish the .deb files of the release as an apt repository on GitHub Pages.
+  apt:
+    name: apt repository
+    needs: [release-please, goreleaser]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.release-please.outputs.tag_name }}
+      - name: Build the repository
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.release-please.outputs.tag_name }}
+          APT_SIGNING_KEY: ${{ secrets.APT_SIGNING_KEY }}
+        run: |
+          set -euo pipefail
+          sudo apt-get -qq update
+          sudo apt-get -qq install -y apt-utils
+          gpg --batch --import <<<"$APT_SIGNING_KEY"
+          gh release download "$TAG" --pattern '*.deb' --dir apt
+          scripts/apt-repo.sh apt https://u-nik.github.io/t3-code-agentic-worker
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: apt
+      - id: deploy
+        uses: actions/deploy-pages@v5
