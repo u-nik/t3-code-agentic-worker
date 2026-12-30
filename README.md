@@ -86,7 +86,7 @@ t3aw run           # starts the watcher (Ctrl+C to stop)
 gh auth refresh -h github.com -s project
 ```
 
-A token from `gh` may expire while `t3aw` runs. `t3aw` then gets the current one from `gh auth token`, which renews it.
+A token from `gh` may expire while `t3aw` runs. `t3aw` then gets the current one from `gh auth token`, which renews it. If `gh` has another user by then, `t3aw` reports an error until you restart it or log in as the first user again.
 
 The agent changes statuses with `gh project item-edit`, so the `gh` used inside T3 Code needs the same scope.
 

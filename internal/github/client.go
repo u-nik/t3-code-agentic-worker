@@ -83,7 +83,9 @@ func ResolveToken(ctx context.Context, host, tokenEnv string) (string, error) {
 	// login, so a shutdown does not interrupt it and the timeout is generous.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, "gh", "auth", "token", "--hostname", host).Output()
+	cmd := exec.CommandContext(ctx, "gh", "auth", "token", "--hostname", host)
+	detach(cmd)
+	out, err := cmd.Output()
 	if err == nil {
 		if tok := strings.TrimSpace(string(out)); tok != "" {
 			return tok, nil
@@ -149,7 +151,11 @@ func (c *Client) Do(ctx context.Context, query string, vars map[string]any, out 
 		return err
 	}
 	if status == http.StatusUnauthorized && c.refresh != nil {
-		if token, err := c.refresh(ctx); err == nil && token != c.token {
+		token, err := c.refresh(ctx)
+		if err != nil {
+			return fmt.Errorf("github graphql: HTTP %d, and there is no new token: %w", status, err)
+		}
+		if token != c.token {
 			c.token = token
 			if status, raw, err = c.post(ctx, body); err != nil {
 				return err
