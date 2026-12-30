@@ -61,12 +61,31 @@ func Open(ctx context.Context, o Options) (*Tracker, error) {
 	if err != nil {
 		return nil, err
 	}
-	client := NewClient(GraphQLEndpoint(o.Host, o.APIURL), token, o.UserAgent)
+	endpoint := GraphQLEndpoint(o.Host, o.APIURL)
+	client := NewClient(endpoint, token, o.UserAgent)
+	var t *Tracker
+	client.refresh = func(ctx context.Context) (string, error) {
+		token, err := ResolveToken(ctx, o.Host, o.TokenEnv)
+		if err != nil || token == client.token || t == nil || t.viewer.ID == "" {
+			return token, err
+		}
+		// Work items are compared with and assigned to the user loaded at
+		// the start, so a token of another user (`gh auth switch`) is no
+		// replacement.
+		v, err := NewClient(endpoint, token, o.UserAgent).Viewer(ctx)
+		if err != nil {
+			return "", err
+		}
+		if v.ID != t.viewer.ID {
+			return "", fmt.Errorf("the GitHub token now belongs to %s, not to %s: restart t3aw to go on as %s, or log in as %s again", v.Login, t.viewer.Login, v.Login, t.viewer.Login)
+		}
+		return token, nil
+	}
 	p, err := client.Project(ctx, o.Host, o.Owner, o.Number, o.StatusField)
 	if err != nil {
 		return nil, err
 	}
-	t, err := NewTracker(client, p, o.Statuses)
+	t, err = NewTracker(client, p, o.Statuses)
 	if err != nil {
 		return nil, err
 	}

@@ -18,8 +18,12 @@ import (
 
 // Client is a minimal GitHub GraphQL client.
 type Client struct {
-	endpoint  string
-	token     string
+	endpoint string
+	token    string
+	// refresh returns the current token after the host refused the one in use
+	// (nil: the token never changes). Tokens of the gh CLI can expire within
+	// hours, and gh replaces them.
+	refresh   func(ctx context.Context) (string, error)
 	userAgent string
 	http      *http.Client
 	// noDependencies is set when the host does not know issue dependencies.
@@ -75,9 +79,13 @@ func ResolveToken(ctx context.Context, host, tokenEnv string) (string, error) {
 	if host == "" {
 		host = "github.com"
 	}
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	// gh refreshes an expiring token here. Killing it halfway can lose the
+	// login, so a shutdown does not interrupt it and the timeout is generous.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
 	defer cancel()
-	out, err := exec.CommandContext(ctx, "gh", "auth", "token", "--hostname", host).Output()
+	cmd := exec.CommandContext(ctx, "gh", "auth", "token", "--hostname", host)
+	detach(cmd)
+	out, err := cmd.Output()
 	if err == nil {
 		if tok := strings.TrimSpace(string(out)); tok != "" {
 			return tok, nil
@@ -138,32 +146,32 @@ func (c *Client) Do(ctx context.Context, query string, vars map[string]any, out 
 	if err != nil {
 		return err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.endpoint, bytes.NewReader(body))
+	status, raw, err := c.post(ctx, body)
 	if err != nil {
 		return err
 	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "bearer "+c.token)
-	req.Header.Set("User-Agent", c.userAgent)
-	resp, err := c.http.Do(req)
-	if err != nil {
-		return fmt.Errorf("github graphql: %w", err)
+	if status == http.StatusUnauthorized && c.refresh != nil {
+		token, err := c.refresh(ctx)
+		if err != nil {
+			return fmt.Errorf("github graphql: HTTP %d, and there is no new token: %w", status, err)
+		}
+		if token != c.token {
+			c.token = token
+			if status, raw, err = c.post(ctx, body); err != nil {
+				return err
+			}
+		}
 	}
-	defer func() { _ = resp.Body.Close() }()
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 32<<20))
-	if err != nil {
-		return fmt.Errorf("github graphql: reading response: %w", err)
-	}
-	if resp.StatusCode != http.StatusOK {
+	if status != http.StatusOK {
 		msg := strings.TrimSpace(string(raw))
 		if len(msg) > 300 {
 			msg = msg[:300] + "…"
 		}
 		hint := ""
-		if resp.StatusCode == http.StatusUnauthorized {
+		if status == http.StatusUnauthorized {
 			hint = " (check the token)"
 		}
-		return fmt.Errorf("github graphql: HTTP %d%s: %s", resp.StatusCode, hint, msg)
+		return fmt.Errorf("github graphql: HTTP %d%s: %s", status, hint, msg)
 	}
 	var gr gqlResponse
 	if err := json.Unmarshal(raw, &gr); err != nil {
@@ -180,6 +188,27 @@ func (c *Client) Do(ctx context.Context, query string, vars map[string]any, out 
 		return &Error{Errors: gr.Errors}
 	}
 	return nil
+}
+
+// post sends one request and returns the HTTP status and the response body.
+func (c *Client) post(ctx context.Context, body []byte) (int, []byte, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.endpoint, bytes.NewReader(body))
+	if err != nil {
+		return 0, nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "bearer "+c.token)
+	req.Header.Set("User-Agent", c.userAgent)
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return 0, nil, fmt.Errorf("github graphql: %w", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 32<<20))
+	if err != nil {
+		return 0, nil, fmt.Errorf("github graphql: reading response: %w", err)
+	}
+	return resp.StatusCode, raw, nil
 }
 
 // onlyErrorsUnder reports whether every error points into the given field,

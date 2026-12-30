@@ -116,6 +116,8 @@ Each folder with an `agentic-worker.yaml` gets its own instance. The service fin
 gh auth refresh -h github.com -s project
 ```
 
+A token from `gh` may expire while `t3aw` runs. `t3aw` then gets the current one from `gh auth token`, which renews it. If `gh` has another user by then, `t3aw` reports an error until you restart it or log in as the first user again.
+
 The agent changes statuses with `gh project item-edit`, so the `gh` used inside T3 Code needs the same scope.
 
 `t3aw` also adds a label to every issue it starts (see [Several workers](#several-workers)) and assigns the token's user to it (see [Assignees](#assignees)), so the token needs write access to the issues of the repositories on the board. The `repo` scope that `gh auth login` grants covers it. The token has to belong to a user: the installation token of a GitHub App has none, so set both `assignee` settings to `false` with such a token.

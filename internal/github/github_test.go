@@ -256,6 +256,59 @@ func TestBlockersErrors(t *testing.T) {
 	}
 }
 
+func TestRefreshesRefusedToken(t *testing.T) {
+	calls := 0
+	c := server(t, func(gql) string { calls++; return `{"data":{"viewer":{"id":"U","login":"me"}}}` })
+	c.token = "expired"
+	c.refresh = func(context.Context) (string, error) { return "tok", nil }
+	if v, err := c.Viewer(context.Background()); err != nil || v.Login != "me" || calls != 1 {
+		t.Fatalf("got %+v %v, calls = %d", v, err, calls)
+	}
+
+	refreshes := 0
+	c.token = "revoked"
+	c.refresh = func(context.Context) (string, error) { refreshes++; return "revoked", nil }
+	if _, err := c.Viewer(context.Background()); err == nil || !strings.Contains(err.Error(), "401") || refreshes != 1 {
+		t.Fatalf("got %v, refreshes = %d", err, refreshes)
+	}
+}
+
+func TestRefusedTokenKeepsUser(t *testing.T) {
+	users := map[string]string{"alice1": "alice"}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		user, ok := users[strings.TrimPrefix(r.Header.Get("Authorization"), "bearer ")]
+		if !ok {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		raw, _ := io.ReadAll(r.Body)
+		if strings.Contains(string(raw), "viewer") {
+			_, _ = w.Write([]byte(`{"data":{"viewer":{"id":"U_` + user + `","login":"` + user + `"}}}`))
+			return
+		}
+		_, _ = w.Write([]byte(`{"data":{"repositoryOwner":{"__typename":"User","projectV2":{"id":"P","title":"B","number":1,
+			"field":{"__typename":"ProjectV2SingleSelectField","id":"F","name":"Status","options":[{"id":"1","name":"Ready"}]}}}}}`))
+	}))
+	t.Cleanup(srv.Close)
+	t.Setenv("MY_TOKEN", "alice1")
+	ctx := context.Background()
+	tr, err := Open(ctx, Options{APIURL: srv.URL, Owner: "acme", Number: 1, StatusField: "Status", TokenEnv: "MY_TOKEN",
+		Statuses: map[string]string{"ready": "Ready"}, User: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	users = map[string]string{"alice2": "alice", "bob1": "bob"}
+	t.Setenv("MY_TOKEN", "bob1")
+	if _, err := tr.board.Viewer(ctx); err == nil || !strings.Contains(err.Error(), "belongs to bob, not to alice") {
+		t.Fatalf("another user's token: got %v", err)
+	}
+	t.Setenv("MY_TOKEN", "alice2")
+	if v, err := tr.board.Viewer(ctx); err != nil || v.Login != "alice" {
+		t.Fatalf("new token of the same user: got %+v %v", v, err)
+	}
+}
+
 func TestResolveTokenFromEnv(t *testing.T) {
 	t.Setenv("MY_TOKEN", "abc")
 	tok, err := ResolveToken(context.Background(), "github.com", "MY_TOKEN")
