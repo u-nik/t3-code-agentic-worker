@@ -256,6 +256,23 @@ func TestBlockersErrors(t *testing.T) {
 	}
 }
 
+func TestRefreshesRefusedToken(t *testing.T) {
+	calls := 0
+	c := server(t, func(gql) string { calls++; return `{"data":{"viewer":{"id":"U","login":"me"}}}` })
+	c.token = "expired"
+	c.refresh = func(context.Context) (string, error) { return "tok", nil }
+	if v, err := c.Viewer(context.Background()); err != nil || v.Login != "me" || calls != 1 {
+		t.Fatalf("got %+v %v, calls = %d", v, err, calls)
+	}
+
+	refreshes := 0
+	c.token = "revoked"
+	c.refresh = func(context.Context) (string, error) { refreshes++; return "revoked", nil }
+	if _, err := c.Viewer(context.Background()); err == nil || !strings.Contains(err.Error(), "401") || refreshes != 1 {
+		t.Fatalf("got %v, refreshes = %d", err, refreshes)
+	}
+}
+
 func TestResolveTokenFromEnv(t *testing.T) {
 	t.Setenv("MY_TOKEN", "abc")
 	tok, err := ResolveToken(context.Background(), "github.com", "MY_TOKEN")

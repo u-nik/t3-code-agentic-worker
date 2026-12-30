@@ -62,6 +62,7 @@ func Open(ctx context.Context, o Options) (*Tracker, error) {
 		return nil, err
 	}
 	client := NewClient(GraphQLEndpoint(o.Host, o.APIURL), token, o.UserAgent)
+	client.refresh = func(ctx context.Context) (string, error) { return ResolveToken(ctx, o.Host, o.TokenEnv) }
 	p, err := client.Project(ctx, o.Host, o.Owner, o.Number, o.StatusField)
 	if err != nil {
 		return nil, err
