@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.12.0](https://github.com/u-nik/t3-code-agentic-worker/compare/v0.11.0...v0.12.0) (2026-12-30)
+
+
+### Features
+
+* install t3aw from an apt repository on Debian and Ubuntu ([#32](https://github.com/u-nik/t3-code-agentic-worker/issues/32)) ([376fdf0](https://github.com/u-nik/t3-code-agentic-worker/commit/376fdf065184cd35c66bb6e39075f3aec5ac28d4))
+
+
+### Bug Fixes
+
+* get a new GitHub token when the current one expired ([#31](https://github.com/u-nik/t3-code-agentic-worker/issues/31)) ([d567416](https://github.com/u-nik/t3-code-agentic-worker/commit/d567416bebe8e2fccd13ff278d3aa79b240d60d1))
+
 ## [0.11.0](https://github.com/u-nik/t3-code-agentic-worker/compare/v0.10.0...v0.11.0) (2026-12-24)
 
 
