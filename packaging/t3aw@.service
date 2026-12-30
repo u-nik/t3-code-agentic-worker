@@ -1,0 +1,24 @@
+# Runs t3aw for one repository. The instance is the escaped path of the folder
+# with agentic-worker.yaml:
+#
+#   systemctl --user enable --now "$(systemd-escape --path --template=t3aw@.service ~/my-repo)"
+[Unit]
+Description=T3 Code agentic worker for %f
+Documentation=https://github.com/u-nik/t3-code-agentic-worker
+Wants=t3code.service
+After=t3code.service
+
+[Service]
+WorkingDirectory=%f
+# gh, acli and t3 are often installed in ~/.local/bin, which the PATH of
+# systemd user services does not contain.
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=/usr/bin/t3aw run
+Restart=always
+RestartSec=30
+# Stop only t3aw itself: killing `gh auth token` while it renews a token can
+# lose the login.
+KillMode=mixed
+
+[Install]
+WantedBy=default.target
